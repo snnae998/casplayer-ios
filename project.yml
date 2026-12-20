@@ -9,6 +9,9 @@ targets:
     platform: iOS
     sources:
       - CASPlayer
+    dependencies:
+      - package: KSPlayer
+        product: KSPlayerUI
     info:
       path: CASPlayer/Info.plist
       properties:
@@ -31,3 +34,7 @@ targets:
         SWIFT_VERSION: "5.0"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
+packages:
+  KSPlayer:
+    url: https://github.com/kingslay/KSPlayer.git
+    branch: main
