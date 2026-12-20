@@ -3,7 +3,7 @@ import UIKit
 
 /// 方向锁：全屏播放器强制横屏，退出回竖屏。
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    static var orientationLock: UIInterfaceOrientationMask = .allButUpsideDown
+    static var orientationLock: UIInterfaceOrientationMask = .portrait
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         AppDelegate.orientationLock
@@ -24,11 +24,9 @@ enum Orientation {
     }
     static func landscape() { force(.landscape, .landscapeRight) }
     static func portrait() {
+        // 详情/列表永远竖屏，退出播放器强制回竖屏且不放开锁，
+        // 只有全屏播放器允许横屏（背景页跟着横屏的根因就是这里放开了锁）
         force(.portrait, .portrait)
-        // 回到竖屏后放开锁，详情/列表恢复自由方向
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            AppDelegate.orientationLock = .allButUpsideDown
-        }
     }
 }
 
