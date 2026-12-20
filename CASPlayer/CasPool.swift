@@ -41,6 +41,7 @@ struct EpisodeEntry: Identifiable, Hashable {
     let size: Int64?
     let label: String
     var stillURL: URL? = nil
+    var episodeTitle: String? = nil
     var overview: String? = nil
     var airDate: String? = nil
     var runtime: Int? = nil
@@ -114,6 +115,26 @@ actor CasPool {
         Keychain.delete("caspool_access")
         Keychain.delete("caspool_refresh")
         Keychain.delete("caspool_access_exp")
+    }
+
+    /// 当前授权账号名（设置页展示）；接口字段形态不确定，递归找常见键，找不到返回 nil。
+    func accountName() async -> String? {
+        guard isAuthorized, let json = try? await getJSON("/api/v1/auth/me") else { return nil }
+        func find(_ value: Any, depth: Int) -> String? {
+            guard depth < 4 else { return nil }
+            if let dict = value as? [String: Any] {
+                for key in ["username", "display_name", "nickname", "name", "email", "account"] {
+                    if let text = dict[key] as? String, !text.isEmpty, text.count <= 60 {
+                        return text
+                    }
+                }
+                for v in dict.values {
+                    if let found = find(v, depth: depth + 1) { return found }
+                }
+            }
+            return nil
+        }
+        return find(json, depth: 0)
     }
 
     // MARK: 设备码授权
