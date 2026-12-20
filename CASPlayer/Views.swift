@@ -237,15 +237,29 @@ struct SeriesDetailView: View {
     @State private var loading = true
     @State private var errorText: String?
     @State private var preparingId: Int?
-    @State private var playTarget: PlayTarget?
-
-    struct PlayTarget: Identifiable {
-        let id = UUID()
-        let url: URL
-        let title: String
-    }
+    @State private var playURL: URL?
+    @State private var playTitle = ""
+    @State private var playingId: Int?
 
     var body: some View {
+        GeometryReader { geo in
+            let landscape = geo.size.width > geo.size.height
+            VStack(spacing: 0) {
+                if let playURL {
+                    PlayerView(url: playURL, title: playTitle)
+                        .frame(width: geo.size.width,
+                               height: landscape ? geo.size.height : geo.size.width * 9 / 16)
+                        .background(Color.black)
+                }
+                if !landscape || playURL == nil {
+                    episodeList
+                }
+            }
+            .navigationBarHidden(landscape && playURL != nil)
+        }
+    }
+
+    private var episodeList: some View {
         List {
             if let errorText {
                 Text(errorText).foregroundStyle(.red)
@@ -282,7 +296,7 @@ struct SeriesDetailView: View {
                         if preparingId == ep.id {
                             ProgressView()
                         } else {
-                            Image(systemName: "play.circle.fill")
+                            Image(systemName: playingId == ep.id ? "speaker.wave.2.fill" : "play.circle.fill")
                                 .foregroundStyle(.tint)
                         }
                     }
@@ -292,18 +306,6 @@ struct SeriesDetailView: View {
         }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $playTarget) { target in
-            NavigationStack {
-                PlayerView(url: target.url, title: target.title)
-                    .navigationTitle(target.title)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("关闭") { playTarget = nil }
-                        }
-                    }
-            }
-        }
         .task { await load() }
     }
 
@@ -349,7 +351,9 @@ struct SeriesDetailView: View {
             do { url = try await Cloud189.shared.restoreAndPlayURL(cas) }
             catch let e as StageError { throw e }
             catch { throw StageError(stage: "天翼秒传还原", underlying: error) }
-            playTarget = PlayTarget(url: url, title: cas.name)
+            playURL = url
+            playTitle = cas.name
+            playingId = ep.id
         } catch {
             errorText = error.localizedDescription
         }
