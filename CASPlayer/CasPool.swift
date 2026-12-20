@@ -88,7 +88,7 @@ actor CasPool {
             "client_id": CasPoolConfig.clientID,
             "scope": CasPoolConfig.scopes,
         ])
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Net.data(for: req)
         try check(resp, data)
         return try JSONDecoder().decode(DeviceCode.self, from: data)
     }
@@ -104,7 +104,7 @@ actor CasPool {
             "client_id": CasPoolConfig.clientID,
         ].map { "\($0.key)=\(formEscape($0.value))" }.joined(separator: "&")
         req.httpBody = Data(body.utf8)
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Net.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 200 {
             let token = try JSONDecoder().decode(TokenResponse.self, from: data)
@@ -140,7 +140,7 @@ actor CasPool {
                 "client_id": CasPoolConfig.clientID,
             ].map { "\($0.key)=\(self.formEscape($0.value))" }.joined(separator: "&")
             req.httpBody = Data(body.utf8)
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await Net.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard code == 200 else {
                 // 刷新失败即清令牌，不重试旧 refresh
@@ -165,7 +165,7 @@ actor CasPool {
         }
         var req = URLRequest(url: comps.url!)
         req.setValue("Bearer \(try await validAccessToken())", forHTTPHeaderField: "Authorization")
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Net.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 && retryOn401 {
             // access 可能提前失效：强制过期后单飞刷新重放一次
@@ -238,7 +238,7 @@ actor CasPool {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(try await validAccessToken())", forHTTPHeaderField: "Authorization")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["entry_id": entryId])
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Net.data(for: req)
         try check(resp, data)
         let json = try JSONSerialization.jsonObject(with: data)
         let dict = (json as? [String: Any]) ?? [:]
@@ -249,13 +249,13 @@ actor CasPool {
         }
         if let urlText = str(dict, ["cas_url", "download_url", "url", "file_url"]),
            let url = URL(string: urlText, relativeTo: CasPoolConfig.base) {
-            let (casData, casResp) = try await URLSession.shared.data(from: url)
+            let (casData, casResp) = try await Net.data(from: url)
             try check(casResp, casData)
             return try parseCas(String(data: casData, encoding: .utf8) ?? "")
         }
         if let token = str(dict, ["token", "issue_token", "download_token"]) {
             let url = CasPoolConfig.base.appendingPathComponent("/api/v1/issues/\(token).cas")
-            let (casData, casResp) = try await URLSession.shared.data(from: url)
+            let (casData, casResp) = try await Net.data(from: url)
             try check(casResp, casData)
             return try parseCas(String(data: casData, encoding: .utf8) ?? "")
         }
