@@ -84,17 +84,7 @@ struct PosterCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .topTrailing) {
-                CachedAsyncImage(url: item.posterURL) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    ZStack {
-                        Color.secondary.opacity(0.15)
-                        Image(systemName: "film").foregroundStyle(.secondary)
-                    }
-                }
-                .frame(height: 162)
-                .frame(maxWidth: .infinity)
-                .clipped()
+                AdaptiveRemoteImage(url: item.posterURL, aspect: 2.0/3.0)
                 if let count = item.episodeCount {
                     Text("\(count)")
                         .font(.caption.bold())
@@ -460,16 +450,7 @@ struct CatalogView: View {
                 ForEach(items) { item in
                     NavigationLink(destination: SeriesDetailView(item: item)) {
                         VStack(alignment: .leading, spacing: 6) {
-                            CachedAsyncImage(url: item.posterURL) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                ZStack {
-                                    Color.secondary.opacity(0.15)
-                                    Image(systemName: "film")
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .frame(height: 162)
+                            AdaptiveRemoteImage(url: item.posterURL, aspect: 2.0/3.0)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                             Text(item.title)
                                 .font(.subheadline.weight(.medium))
@@ -1343,16 +1324,9 @@ struct SeriesDetailView: View {
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .bottomLeading) {
-                    CachedAsyncImage(url: still) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        ZStack {
-                            Color.secondary.opacity(0.2)
-                            Image(systemName: "play.rectangle").foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(width: 220, height: 124)
-                    .clipped()
+                    AdaptiveRemoteImage(url: still, aspect: 16.0/9.0,
+                                        placeholderIcon: "play.rectangle")
+                    .frame(width: 220)
                     if group.contains(where: { $0.id == playingId }) {
                         Image(systemName: "speaker.wave.2.fill")
                             .foregroundStyle(.white).padding(6)
@@ -2392,16 +2366,10 @@ struct SeasonEpisodeListView: View {
         } label: {
             HStack(alignment: .top, spacing: 14) {
                 ZStack(alignment: .bottomLeading) {
-                    CachedAsyncImage(url: ep.stillURL ?? fallbackStillURL) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        ZStack {
-                            Color.secondary.opacity(0.2)
-                            Image(systemName: "play.rectangle").foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(width: 150, height: 84)
-                    .clipped()
+                    AdaptiveRemoteImage(url: ep.stillURL ?? fallbackStillURL,
+                                        aspect: 16.0/9.0,
+                                        placeholderIcon: "play.rectangle")
+                    .frame(width: 150)
                     if isPlaying {
                         Image(systemName: "speaker.wave.2.fill")
                             .foregroundStyle(.white).padding(6)
