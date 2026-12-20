@@ -236,7 +236,7 @@ actor CasPool {
         return try JSONSerialization.jsonObject(with: data)
     }
 
-    func catalog(page: Int) async throws -> (items: [SeriesItem], hasMore: Bool) {
+    func catalog(page: Int) async throws -> (items: [SeriesItem], hasMore: Bool, total: Int?, rawCount: Int) {
         let json = try await getJSON("/api/v1/catalog", query: ["page": String(page)])
         return parseSeriesList(json)
     }
@@ -412,15 +412,23 @@ actor CasPool {
 
     // MARK: 灵活 JSON 解析（字段以 dex 实证为准，未知字段容错）
 
-    private func parseSeriesList(_ json: Any) -> (items: [SeriesItem], hasMore: Bool) {
+    private func parseSeriesList(_ json: Any) -> (items: [SeriesItem], hasMore: Bool, total: Int?, rawCount: Int) {
         var dicts: [[String: Any]] = []
         var hasMore = false
+        var total: Int?
         func walk(_ value: Any, depth: Int) {
             if depth > 4 { return }
             if let arr = value as? [Any] {
                 for v in arr { walk(v, depth: depth + 1) }
             } else if let dict = value as? [String: Any] {
+                // 分页字段容错：has_more / hasMore 都认；没有 has_more 时用
+                // page < total_pages 推导，避免只拉第一页就停（片源加不全）
                 if let hm = dict["has_more"] as? Bool { hasMore = hm }
+                if let hm = dict["hasMore"] as? Bool { hasMore = hm }
+                if total == nil { total = int(dict, ["total", "total_count", "count"]) }
+                if let p = int(dict, ["page"]), let tp = int(dict, ["total_pages", "totalPages"]) {
+                    hasMore = p < tp
+                }
                 let hasTitle = str(dict, ["title", "name"]) != nil
                 let hasId = dict["tmdb_id"] != nil || dict["id"] != nil
                 if hasTitle && hasId && (dict["poster_url"] != nil || dict["episode_count"] != nil || dict["tmdb_id"] != nil) {
@@ -455,7 +463,8 @@ actor CasPool {
                               year: str(d, ["year"]) ?? int(d, ["year"]).map(String.init),
                               inPool: inPool, episodesWithSource: withSource)
         }
-        return (items, hasMore)
+        // rawCount 是过滤前的条目数：整页为空即到末页，防 has_more 恒真死循环
+        return (items, hasMore && !dicts.isEmpty, total, dicts.count)
     }
 
     /// 递归容错收集集条目：dex 实证详情结构含 seasons/episodes/sources 嵌套
