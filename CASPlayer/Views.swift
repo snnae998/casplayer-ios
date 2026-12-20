@@ -550,7 +550,10 @@ struct SeriesDetailView: View {
     @State private var playURL: URL?
     @State private var playTitle = ""
     @State private var playingId: Int?
+    @State private var playingEntry: EpisodeEntry?
     @State private var playingFile: Cloud189.RestoredFile?
+    @State private var lastPlayTime: TimeInterval = 0
+    @State private var reconnectedEntryId: Int?
     @State private var startTime: TimeInterval = 0
     @State private var sourceChoices: [EpisodeEntry] = []
     @State private var showSourcePicker = false
@@ -579,12 +582,14 @@ struct SeriesDetailView: View {
                 if let playURL {
                     PlayerView(url: playURL, title: playTitle, startTime: startTime,
                                onProgress: { current, total in
+                                   lastPlayTime = current
                                    if let playingId {
                                        ProgressStore.save(seriesKey: seriesKey, entryId: playingId,
                                                           current: current, total: total)
                                    }
                                },
-                               onEnded: { playNextIfEnabled() })
+                               onEnded: { playNextIfEnabled() },
+                               onError: { reconnectAfterLinkError() })
                     .frame(width: geo.size.width,
                            height: landscape ? geo.size.height : geo.size.width * 9 / 16)
                     .background(Color.black)
@@ -1125,7 +1130,17 @@ struct SeriesDetailView: View {
         Task { await play(next) }
     }
 
-    private func play(_ ep: EpisodeEntry) async {
+    /// 取链即删后直链断了（seek 重连/CDN 拒 Range）：自动重新还原取链，
+    /// 这次保留文件播完再清；同一集只自动重连一次，防死循环。
+    private func reconnectAfterLinkError() {
+        guard let ep = playingEntry, reconnectedEntryId != ep.id else { return }
+        reconnectedEntryId = ep.id
+        errorText = "直链中断，正在重新还原取链…"
+        Task { await play(ep, keepFile: true, resumeAt: lastPlayTime) }
+    }
+
+    private func play(_ ep: EpisodeEntry, keepFile: Bool = false, resumeAt: TimeInterval? = nil) async {
+        if !keepFile { reconnectedEntryId = nil }
         preparingId = ep.id
         errorText = nil
         defer { preparingId = nil }
@@ -1142,12 +1157,33 @@ struct SeriesDetailView: View {
             catch let e as StageError { throw e }
             catch { throw StageError(stage: "天翼秒传还原", underlying: error) }
             if playingFile?.fileId != restored.fileId { cleanupPlayingFileIfEnabled() }
+            // 取链即删（开关开且非重连兜底）：直链已到手，立刻删文件（含清回收站）再播，
+            // 盘里不留文件。删失败不阻断播放：提示 + 记待清理，退出时再清。
+            var deleteNotice: String? = nil
+            var fileKept = true
+            if !keepFile, UserDefaults.standard.bool(forKey: "cleanup_after_play") {
+                do {
+                    try await Cloud189.shared.deleteRestored(
+                        fileId: restored.fileId, fileName: restored.fileName, folderId: restored.folderId)
+                    fileKept = false
+                } catch {
+                    PendingDeleteStore.add(restored)
+                    deleteNotice = "取链即删失败，文件暂留天翼，退出后自动清理：\(error.localizedDescription)"
+                }
+            }
             let record = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)
-            startTime = (record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0
+            startTime = resumeAt ?? ((record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0)
             playURL = restored.url
-            playingFile = restored
-            Task { await Cloud189.shared.setPlayingFileId(restored.fileId) }
-            if let notice = restored.notice { errorText = notice }
+            playingEntry = ep
+            if fileKept {
+                playingFile = restored
+                Task { await Cloud189.shared.setPlayingFileId(restored.fileId) }
+            } else {
+                playingFile = nil
+                Task { await Cloud189.shared.setPlayingFileId(nil) }
+            }
+            if let deleteNotice { errorText = deleteNotice }
+            else if let notice = restored.notice { errorText = notice }
             // 播放器顶部标题显示剧名+集号，不用 cas.name（池子给的是 UUID 文件名）
             let seriesTitle = meta.title.isEmpty ? item.title : meta.title
             playTitle = "\(seriesTitle) · \(episodeShort(ep))"
