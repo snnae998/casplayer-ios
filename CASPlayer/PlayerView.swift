@@ -4,16 +4,22 @@ import KSPlayer
 struct PlayerView: UIViewControllerRepresentable {
     let url: URL
     let title: String
+    var startTime: TimeInterval = 0
+    var onProgress: ((TimeInterval, TimeInterval) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> KSPlayerViewController {
         let vc = KSPlayerViewController()
         vc.mediaURL = url
         vc.mediaTitle = title
+        vc.startTime = startTime
+        vc.onProgress = onProgress
         return vc
     }
 
     func updateUIViewController(_ uiViewController: KSPlayerViewController, context: Context) {
+        uiViewController.onProgress = onProgress
         if uiViewController.mediaURL != url {
+            uiViewController.startTime = startTime
             uiViewController.load(url: url, title: title)
         }
     }
@@ -22,8 +28,10 @@ struct PlayerView: UIViewControllerRepresentable {
 final class KSPlayerViewController: UIViewController {
     var mediaURL: URL?
     var mediaTitle: String = ""
+    var startTime: TimeInterval = 0
+    var onProgress: ((TimeInterval, TimeInterval) -> Void)?
 
-    private let playerView = IOSVideoPlayerView()
+    private let playerView = ProgressPlayerView()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -42,6 +50,7 @@ final class KSPlayerViewController: UIViewController {
             playerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
+        playerView.onProgress = { [weak self] current, total in self?.onProgress?(current, total) }
         if let mediaURL { load(url: mediaURL, title: mediaTitle) }
     }
 
@@ -56,6 +65,7 @@ final class KSPlayerViewController: UIViewController {
         options.preferredForwardBufferDuration = 3
         options.maxBufferDuration = 30
         options.autoSelectEmbedSubtitle = true
+        options.startPlayTime = startTime
         // dynamicRange 不写死，默认按片源自动（SDR/HDR10/HLG/杜比视界透传系统显示）
 
         playerView.set(resource: KSPlayerResource(url: url, options: options, name: title))
@@ -68,6 +78,21 @@ final class KSPlayerViewController: UIViewController {
         super.viewWillDisappear(animated)
         if isMovingFromParent || parent == nil {
             playerView.resetPlayer()
+        }
+    }
+}
+
+
+/// 把 KSPlayer 时间回调透传出来记播放进度（每 5 秒节流一次）。
+final class ProgressPlayerView: IOSVideoPlayerView {
+    var onProgress: ((TimeInterval, TimeInterval) -> Void)?
+    private var lastReport: TimeInterval = -10
+
+    override func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
+        super.player(layer: layer, currentTime: currentTime, totalTime: totalTime)
+        if currentTime - lastReport >= 5 || (totalTime > 0 && totalTime - currentTime < 5) {
+            lastReport = currentTime
+            onProgress?(currentTime, totalTime)
         }
     }
 }
