@@ -202,29 +202,51 @@ actor Cloud189 {
         return (folders, files)
     }
 
+    /// 还原文件夹名（设置页可改，默认 CASPlayer）。
+    static var restoreFolderName: String {
+        let v = UserDefaults.standard.string(forKey: "restore_folder")?
+            .trimmingCharacters(in: .whitespaces)
+        return (v?.isEmpty == false) ? v! : "CASPlayer"
+    }
+
     private func ensureCasPlayerFolder() async throws -> String {
+        let name = Self.restoreFolderName
         let (folders, _) = try await listFolder("-11")
-        if let id = folders["CASPlayer"] { return id }
+        if let id = folders[name] { return id }
         do {
             let r = try await signedRequest("POST", "https://api.cloud.189.cn/createFolder.action", params: [
-                "parentFolderId": "-11", "folderName": "CASPlayer",
+                "parentFolderId": "-11", "folderName": name,
             ])
             if let id = r["id"] { return "\(id)" }
             let (again, _) = try await listFolder("-11")
-            if let id = again["CASPlayer"] { return id }
+            if let id = again[name] { return id }
         } catch {
             // 建目录失败就落根目录，不阻断播放
         }
         return "-11"
     }
 
+    struct RestoredFile {
+        let url: URL
+        let fileId: String
+        let fileName: String
+    }
+
+    /// 播完清理：把还原文件移入天翼回收站（createBatchTask DELETE）。
+    func deleteRestored(fileId: String, fileName: String) async {
+        let infos = "[{\"fileId\":\"\(fileId)\",\"fileName\":\"\(fileName)\",\"isFolder\":0}]"
+        _ = try? await signedRequest("POST", "https://api.cloud.189.cn/createBatchTask.action",
+                                     params: ["type": "DELETE", "taskInfos": infos])
+    }
+
     /// 秒传还原 CAS 并返回播放直链。池子没命中明确报错，不假装成功。
-    func restoreAndPlayURL(_ cas: CasFile) async throws -> URL {
+    func restoreAndPlayURL(_ cas: CasFile) async throws -> RestoredFile {
         do { try await ensureLogin() } catch { throw StageError(stage: "天翼登录", underlying: error) }
         let folderId = try await ensureCasPlayerFolder()
         let (_, existing) = try await listFolder(folderId)
         if let hit = existing[cas.name], hit.size == cas.size {
-            return try await downloadURL(fileId: hit.id)
+            return RestoredFile(url: try await downloadURL(fileId: hit.id),
+                                fileId: hit.id, fileName: cas.name)
         }
 
         let escapedName = cas.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? cas.name
@@ -252,7 +274,8 @@ actor Cloud189 {
         for _ in 0..<5 {
             let (_, files) = try await listFolder(folderId)
             if let hit = files[cas.name], hit.size == cas.size {
-                return try await downloadURL(fileId: hit.id)
+                return RestoredFile(url: try await downloadURL(fileId: hit.id),
+                                    fileId: hit.id, fileName: cas.name)
             }
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
