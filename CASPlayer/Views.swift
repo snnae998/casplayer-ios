@@ -593,19 +593,14 @@ struct SeriesDetailView: View {
                     .frame(width: geo.size.width,
                            height: landscape ? geo.size.height : geo.size.width * 9 / 16)
                     .background(Color.black)
-                    .overlay(alignment: .topLeading) {
-                        if !landscape {
-                            glassButton("chevron.left") { dismiss() }
-                                .padding(.leading, 16).padding(.top, 8)
-                        }
-                    }
                 }
                 if !landscape || playURL == nil {
                     detailScroll(width: geo.size.width)
                 }
             }
-            .ignoresSafeArea(edges: playURL == nil ? [] : .top)
-            .navigationBarHidden(true)
+            // 1.040 全程隐藏导航+贴顶后播放器黑屏不自动播，回退 1.039 已验证布局：
+            // 播放时导航栏在（返回+标题不被遮），未播/横屏隐藏。
+            .navigationBarHidden(playURL == nil || landscape)
         }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -637,9 +632,10 @@ struct SeriesDetailView: View {
     private func detailScroll(width: CGFloat) -> some View {
         ScrollView {
             ZStack(alignment: .top) {
-                // 沉浸背景层：图延伸到信息区背后，渐变跨集标题/年份/类型
-                // 一直淡到页面底色，整页一个底，无横线无色带。
-                immersiveBackdrop(width: width)
+                // 沉浸背景层只在未播放时：播放时简介区纯底色，不透背景图。
+                if playURL == nil {
+                    immersiveBackdrop(width: width)
+                }
                 VStack(alignment: .center, spacing: 14) {
                 if playURL == nil {
                     header(width: width)
@@ -680,7 +676,7 @@ struct SeriesDetailView: View {
             }
         }
         .background(Color(.systemBackground))
-        .ignoresSafeArea(edges: .top)
+        .ignoresSafeArea(edges: playURL == nil ? .top : [])
     }
 
     /// 沉浸背景：高 1.85 倍宽，图在上、长渐变从图下部开始，
@@ -705,12 +701,11 @@ struct SeriesDetailView: View {
             }
             // 长渐变：图下部开始淡，跨集标题/年份/类型一直落到页面底色
             LinearGradient(stops: [
-                .init(color: .clear, location: 0.18),
-                .init(color: Color(.systemBackground).opacity(0.25), location: 0.30),
-                .init(color: Color(.systemBackground).opacity(0.55), location: 0.40),
-                .init(color: Color(.systemBackground).opacity(0.82), location: 0.48),
-                .init(color: Color(.systemBackground).opacity(0.96), location: 0.56),
-                .init(color: Color(.systemBackground), location: 0.66),
+                .init(color: .clear, location: 0.16),
+                .init(color: Color(.systemBackground).opacity(0.35), location: 0.28),
+                .init(color: Color(.systemBackground).opacity(0.75), location: 0.38),
+                .init(color: Color(.systemBackground).opacity(0.95), location: 0.46),
+                .init(color: Color(.systemBackground), location: 0.52),
                 .init(color: Color(.systemBackground), location: 1.0),
             ], startPoint: .top, endPoint: .bottom)
             .frame(height: height)
