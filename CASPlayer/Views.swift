@@ -18,26 +18,27 @@ struct ContentView: View {
 
     var body: some View {
         TabView {
-            NavigationStack {
+            NavigationView {
                 CatalogView(state: state)
             }
             .tabItem { Label("首页", systemImage: "house.fill") }
 
-            NavigationStack {
+            NavigationView {
                 FavoritesView()
             }
             .tabItem { Label("收藏", systemImage: "heart.fill") }
 
-            NavigationStack {
+            NavigationView {
                 SearchView(state: state)
             }
             .tabItem { Label("搜索", systemImage: "magnifyingglass") }
 
-            NavigationStack {
+            NavigationView {
                 SettingsView(state: state)
             }
             .tabItem { Label("设置", systemImage: "gearshape.fill") }
         }
+        .navigationViewStyle(.stack)
         .task { await state.refresh() }
     }
 }
@@ -133,7 +134,7 @@ struct FavoritesView: View {
             } else {
                 LazyVGrid(columns: columns, spacing: 18) {
                     ForEach(items) { item in
-                        NavigationLink(value: item) {
+                        NavigationLink(destination: SeriesDetailView(item: item)) {
                         PosterCard(item: item)
                     }
                     .buttonStyle(.plain)
@@ -143,7 +144,6 @@ struct FavoritesView: View {
             }
         }
         .navigationTitle("收藏")
-        .navigationDestination(for: SeriesItem.self) { SeriesDetailView(item: $0) }
         .onAppear { items = FavoritesStore.all() }
     }
 }
@@ -203,7 +203,6 @@ struct SearchView: View {
             .padding()
         }
         .navigationTitle("搜索")
-        .navigationDestination(for: SeriesItem.self) { SeriesDetailView(item: $0) }
         .task(id: state.authorized) {
             if state.authorized && recommended.isEmpty {
                 recommended = (try? await CasPool.shared.catalog(page: 1).items) ?? []
@@ -241,7 +240,7 @@ struct SearchView: View {
     private func grid(_ items: [SeriesItem]) -> some View {
         LazyVGrid(columns: columns, spacing: 18) {
             ForEach(items) { item in
-                NavigationLink(value: item) { PosterCard(item: item) }
+                NavigationLink(destination: SeriesDetailView(item: item)) { PosterCard(item: item) }
                     .buttonStyle(.plain)
             }
         }
@@ -342,7 +341,7 @@ struct LoginPromptCard: View {
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $showAuth) {
-            NavigationStack { AuthView(state: state) }
+            NavigationView { AuthView(state: state) }
         }
         .onChange(of: state.authorized) { ok in if ok { showAuth = false } }
     }
@@ -449,7 +448,7 @@ struct CatalogView: View {
             }
             LazyVGrid(columns: columns, spacing: 18) {
                 ForEach(items) { item in
-                    NavigationLink(value: item) {
+                    NavigationLink(destination: SeriesDetailView(item: item)) {
                         VStack(alignment: .leading, spacing: 6) {
                             AsyncImage(url: item.posterURL) { image in
                                 image.resizable().scaledToFill()
@@ -488,9 +487,6 @@ struct CatalogView: View {
             }
         }
         .navigationTitle("首页")
-        .navigationDestination(for: SeriesItem.self) { item in
-            SeriesDetailView(item: item)
-        }
         .refreshable {
             items = []
             page = 1
@@ -1352,9 +1348,9 @@ struct PoolAccountView: View {
     var body: some View {
         Form {
             Section("片池账号") {
-                LabeledContent("授权状态", value: state.authorized ? "已授权 · 免配额" : "未登录")
+                HStack { Text("授权状态"); Spacer(); Text(state.authorized ? "已授权 · 免配额" : "未登录").foregroundStyle(.secondary) }
                 if state.authorized, let name = state.accountName, !name.isEmpty {
-                    LabeledContent("账号", value: maskAccount(name))
+                    HStack { Text("账号"); Spacer(); Text(maskAccount(name)).foregroundStyle(.secondary) }
                 }
             }
             Section {
@@ -1372,7 +1368,7 @@ struct PoolAccountView: View {
         .navigationTitle("片池账号")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showAuth) {
-            NavigationStack { AuthView(state: state) }
+            NavigationView { AuthView(state: state) }
         }
         .onChange(of: state.authorized) { ok in if ok { showAuth = false } }
     }
@@ -1481,7 +1477,7 @@ struct TMDBKeyEditView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("状态", value: hasTMDBKey ? "已保存" : "未填写")
+                HStack { Text("状态"); Spacer(); Text(hasTMDBKey ? "已保存" : "未填写").foregroundStyle(.secondary) }
                 SecureField(hasTMDBKey ? "更换 TMDB API Key" : "TMDB API Key", text: $key)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
