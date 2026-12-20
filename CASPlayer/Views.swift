@@ -623,7 +623,7 @@ struct SeriesDetailView: View {
             if let file = playingFile {
                 Task {
                     await Cloud189.shared.clearPlayingFileId(ifMatches: file.fileId)
-                    _ = await Cloud189.shared.sweepRestoreFolder()
+                    _ = await Cloud189.shared.runCleanupOnce()
                 }
             }
             playURL = nil
@@ -1480,6 +1480,24 @@ enum RetentionPreference {
         default: return "\(minutes)分钟"
         }
     }
+    /// 回收站清理间隔照安卓 RECYCLE_INTERVAL_OPTIONS=[0,360,1440,4320,10080,43200]，
+    /// 默认 0=关闭（currentRecycleBinIntervalMinutes 无值回 0，dex 实证）。
+    static let recycleOptions = [0, 360, 1440, 4320, 10080, 43200]
+    static var recycleIntervalMinutes: Int {
+        let v = UserDefaults.standard.object(forKey: "recycle_interval_minutes") as? Int ?? 0
+        return recycleOptions.contains(v) ? v : 0
+    }
+    static func recycleLabel(_ minutes: Int) -> String {
+        switch minutes {
+        case 0: return "关闭"
+        case 360: return "每 6 小时"
+        case 1440: return "每天"
+        case 4320: return "每 3 天"
+        case 10080: return "每周"
+        case 43200: return "每 30 天"
+        default: return "每 \(minutes) 分钟"
+        }
+    }
 }
 
 /// 本地已看标记：按剧存条目 id 集合。
@@ -1584,6 +1602,9 @@ struct SettingsView: View {
     @AppStorage("auto_next") private var autoNext = true
     @AppStorage("subtitle_default") private var subtitleDefault = true
     @AppStorage("temp_retention_minutes") private var retentionMinutes = 1440
+    @AppStorage("recycle_interval_minutes") private var recycleIntervalMinutes = 0
+    @State private var cleaning = false
+    @State private var confirmClearRecycle = false
     @AppStorage("tmdb_backdrop") private var tmdbBackdrop = true
     @State private var sweepStatus = ""
 
@@ -1597,7 +1618,9 @@ struct SettingsView: View {
                 }
                 poolCard
 
-                section("天翼云盘", footer: "自动还原个人云文件夹并获取播放直链") {
+                section("天翼云盘", footer: sweepStatus.isEmpty
+                        ? "自动还原个人云文件夹并获取播放直链；过期文件删进回收站"
+                        : sweepStatus) {
                     NavigationLink {
                         Cloud189EditView(state: state, cloudUser: $cloudUser)
                     } label: {
@@ -1611,6 +1634,56 @@ struct SettingsView: View {
                         navRow("folder.fill", Color(red:0.35,green:0.42,blue:0.52), "还原文件夹", restoreFolder, capsuleValue: true)
                     }
                     .buttonStyle(.plain)
+                    divider
+                    NavigationLink {
+                        RetentionEditView(retentionMinutes: $retentionMinutes)
+                    } label: {
+                        navRow("clock.arrow.circlepath", .orange, "还原文件保留时长",
+                               RetentionPreference.label(retentionMinutes))
+                    }
+                    .buttonStyle(.plain)
+                    divider
+                    Button {
+                        cleaning = true
+                        Task {
+                            sweepStatus = await Cloud189.shared.sweepRestoreFolder()
+                            cleaning = false
+                        }
+                    } label: {
+                        navRow("trash.fill", .red, "立即清理过期文件",
+                               cleaning ? "正在清理…" : "")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(cleaning)
+                    divider
+                    NavigationLink {
+                        RecycleIntervalEditView(recycleIntervalMinutes: $recycleIntervalMinutes)
+                    } label: {
+                        navRow("arrow.triangle.2.circlepath", Color(red:0.35,green:0.42,blue:0.52),
+                               "回收站清理间隔",
+                               RetentionPreference.recycleLabel(recycleIntervalMinutes))
+                    }
+                    .buttonStyle(.plain)
+                    divider
+                    Button {
+                        confirmClearRecycle = true
+                    } label: {
+                        navRow("trash.slash.fill", .red, "立即清空回收站", "")
+                    }
+                    .buttonStyle(.plain)
+                    .confirmationDialog("立即清空回收站？", isPresented: $confirmClearRecycle,
+                                        titleVisibility: .visible) {
+                        Button("永久删除回收站全部文件", role: .destructive) {
+                            cleaning = true
+                            Task {
+                                sweepStatus = await Cloud189.shared.clearRecycleBinNow()
+                                cleaning = false
+                            }
+                        }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("将永久删除天翼云盘个人空间回收站内的全部文件（包括手动删除的），不可恢复。与自动清理间隔无关，本次立即执行。")
+                    }
                 }
 
                 section("媒体信息 (TMDB)", footer: "自动获取影片集剧照与详情页背景") {
@@ -1624,18 +1697,10 @@ struct SettingsView: View {
                     toggleRow("photo.fill", .red, "详情页背景图", $tmdbBackdrop)
                 }
 
-                section("播放设置", footer: sweepStatus.isEmpty ? nil : sweepStatus) {
+                section("播放设置") {
                     toggleRow("forward.end.fill", Color(red:0.05,green:0.65,blue:0.55), "自动播放下一集", $autoNext)
                     divider
                     toggleRow("captions.bubble.fill", Color(red:0.05,green:0.65,blue:0.55), "字幕默认开启", $subtitleDefault)
-                    divider
-                    NavigationLink {
-                        RetentionEditView(retentionMinutes: $retentionMinutes)
-                    } label: {
-                        navRow("trash.fill", .red, "还原文件保留时长",
-                               RetentionPreference.label(retentionMinutes))
-                    }
-                    .buttonStyle(.plain)
                 }
 
                 section("关于") {
@@ -1655,8 +1720,8 @@ struct SettingsView: View {
         .onAppear {
             Task {
                 await reload()
-                // 进设置清过期文件（保留时长非不自动清理时），结果显示在播放设置组脚注
-                let summary = await Cloud189.shared.sweepRestoreFolder()
+                // 进设置跑一次安卓 runOnce 等价清理，结果显示在天翼云盘组脚注
+                let summary = await Cloud189.shared.runCleanupOnce()
                 if !summary.isEmpty { sweepStatus = summary }
             }
         }
@@ -1982,10 +2047,41 @@ struct RetentionEditView: View {
                     }
                 }
             } footer: {
-                Text("还原文件在保留时长内复用播放，不重复秒传、不重复扣天翼上传额度；超过保留时长没播，下次打开 App、播放前或播放后自动删除。")
+                Text("删掉临时目录里超过保留时长的全部文件（不看文件名），保留期内的不删；删除会进入回收站。保留期内复用播放，不重复秒传、不重复扣天翼上传额度。iOS 无后台定时，打开 App、播放前、播放后或进设置时清理。")
             }
         }
         .navigationTitle("还原文件保留时长")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 回收站清理间隔二级页：选项照安卓 RECYCLE_INTERVAL_OPTIONS，默认关闭。
+struct RecycleIntervalEditView: View {
+    @Binding var recycleIntervalMinutes: Int
+    var body: some View {
+        Form {
+            Section {
+                ForEach(RetentionPreference.recycleOptions, id: \.self) { minutes in
+                    Button {
+                        recycleIntervalMinutes = minutes
+                    } label: {
+                        HStack {
+                            Text(RetentionPreference.recycleLabel(minutes))
+                                .foregroundColor(Color(uiColor: .label))
+                            Spacer()
+                            if recycleIntervalMinutes == minutes {
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(.blue)
+                                    .font(.body.weight(.semibold))
+                            }
+                        }
+                    }
+                }
+            } footer: {
+                Text("到期后在打开 App、播放前、播放后或进设置时清空个人空间回收站；iOS 无后台定时，不开 App 不清理。")
+            }
+        }
+        .navigationTitle("回收站清理间隔")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

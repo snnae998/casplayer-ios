@@ -211,9 +211,9 @@ actor Cloud189 {
 
     // MARK: 文件与还原
 
-    private func listFolder(_ folderId: String) async throws -> (folders: [String: String], files: [String: (id: String, size: Int64, md5: String)]) {
+    private func listFolder(_ folderId: String) async throws -> (folders: [String: String], files: [String: (id: String, size: Int64, md5: String, modifiedAt: Date?)]) {
         var folders: [String: String] = [:]
-        var files: [String: (String, Int64, String)] = [:]
+        var files: [String: (String, Int64, String, Date?)] = [:]
         var page = 1
         while true {
             let r = try await signedRequest("GET", "https://api.cloud.189.cn/listFiles.action", query: [
@@ -230,7 +230,8 @@ actor Cloud189 {
             for f in (ao["fileList"] as? [[String: Any]] ?? []) {
                 if let name = f["name"] as? String, let id = f["id"] {
                     let md5 = (f["md5"] as? String) ?? (f["fileMd5"] as? String) ?? (f["md5sum"] as? String) ?? ""
-                    files[name] = ("\(id)", (f["size"] as? NSNumber)?.int64Value ?? 0, md5.lowercased())
+                    files[name] = ("\(id)", (f["size"] as? NSNumber)?.int64Value ?? 0, md5.lowercased(),
+                                   Self.parseCloudDate(f["lastOpTime"] as? String ?? f["createDate"] as? String))
                 }
             }
             let count = (ao["count"] as? NSNumber)?.intValue ?? 0
@@ -239,6 +240,20 @@ actor Cloud189 {
             if page > 20 { break }
         }
         return (folders, files)
+    }
+
+    /// 天翼列表时间（lastOpTime/createDate，安卓 modifiedAt 同源）解析。
+    private static func parseCloudDate(_ text: String?) -> Date? {
+        guard let text, !text.isEmpty else { return nil }
+        for fmt in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss",
+                    "yyyy-MM-dd'T'HH:mm:ss.SSS", "yyyy-MM-dd HH:mm:ss.SSS"] {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+            f.dateFormat = fmt
+            if let d = f.date(from: text) { return d }
+        }
+        return nil
     }
 
     /// 还原文件夹名（设置页可改，默认 CASPlayer）。
@@ -316,7 +331,7 @@ actor Cloud189 {
         return cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
 
-    /// 看完清理：删还原文件并核对真删掉。安卓走网页端 cookie 接口
+    /// 删还原文件进回收站并核对真删掉（不立即清回收站）。安卓走网页端 cookie 接口
     /// /api/open/batch/createBatchTask.action，签名域同名接口会静默失败，
     /// 故网页端优先、签名兜底；每路删后列表核对，失败抛错不静默。
     func deleteRestored(fileId: String, fileName: String, folderId: String) async throws {
@@ -333,11 +348,7 @@ actor Cloud189 {
             lastDetail = Self.serverDetail(r)
             if let taskId = r["taskId"] { await waitBatchTask(type: "DELETE", taskId: "\(taskId)") }
             if try await verifyDeleted(fileId: fileId, fileName: fileName, folderId: folderId) {
-                // AList Delete 同款：删后 CLEAR_RECYCLE 真释放空间（尽力，不阻断）
-                if let r2 = try? await signedPlainRequest(
-                    "https://api.cloud.189.cn/batch/createBatchTask.action",
-                    form: ["type": "CLEAR_RECYCLE", "taskInfos": infos]),
-                   let tid = r2["taskId"] { await waitBatchTask(type: "CLEAR_RECYCLE", taskId: "\(tid)") }
+                // 安卓逻辑：删除只进回收站，回收站按清理间隔/手动立即清空另行处理
                 return
             }
         } catch { lastDetail = error.localizedDescription }
@@ -364,37 +375,92 @@ actor Cloud189 {
     }
 
 
-    /// 过期清理（安卓 Cloud189CleanupRunner.purgeExpired 同款）：
-    /// 只删还原记录里最后播放超过保留时长的文件，不清扫整个还原文件夹；
-    /// 保留时长可选（安卓 TEMP_RETENTION_OPTIONS，默认1440分钟=1天，0=不自动清理）；
-    /// 正在播的除外，删失败保留记录下次打开/播放前/播放后重试。
+    /// 过期清理（安卓 cleanupExpiredTempFiles 同款判定）：
+    /// 临时/还原目录全量扫描、不看文件名，按云盘文件时间（modifiedAt）逐文件算过期；
+    /// 保留期内不删，正在播的保留，删进回收站，删成功同步删秒传记录。
+    /// modifiedAt 解析不到时安卓视为过期；咱们为防字段口径误判误删，
+    /// 改用该文件秒传记录的最后播放时间兜底，无记录则保留不删。
     func sweepRestoreFolder() async -> String {
         let minutes = RetentionPreference.minutes
-        guard minutes > 0, hasCredentials else { return "" }
-        let expired = RestoreRecordStore.expired(retentionMinutes: minutes,
-                                                 excludingFileId: currentPlayingFileId)
-        guard !expired.isEmpty else { return "过期清理（保留\(RetentionPreference.label(minutes))）：无过期文件" }
-        var deleted = 0, failed = 0
-        for record in expired {
-            do {
-                try await deleteRestored(fileId: record.fileId, fileName: record.fileName, folderId: record.folderId)
-                RestoreRecordStore.remove(contentKey: record.contentKey)
-                deleted += 1
-            } catch { failed += 1 }
+        guard hasCredentials else { return "" }
+        if minutes <= 0 {
+            return "当前为「不自动清理」（保留全部），没有删除任何文件"
         }
-        return "过期清理（保留\(RetentionPreference.label(minutes))）：删过期文件 \(deleted) 个\(failed > 0 ? "，失败 \(failed) 个（已保留记录下次重试）" : "")"
+        do {
+            try await ensureLogin()
+            let (folderId, folderNotice) = try await ensureCasPlayerFolder()
+            guard folderNotice == nil, folderId != "-11" else {
+                return "清理失败：还原文件夹不存在或创建失败，未扫描根目录"
+            }
+            let (_, files) = try await listFolder(folderId)
+            let cutoff = Date().addingTimeInterval(-TimeInterval(minutes * 60))
+            let records = RestoreRecordStore.all()
+            var deleted = 0, failed = 0
+            for (name, info) in files where info.id != currentPlayingFileId {
+                let expired: Bool
+                if let modifiedAt = info.modifiedAt {
+                    expired = modifiedAt <= cutoff
+                } else if let record = records.first(where: { $0.fileId == info.id }) {
+                    expired = record.lastUsedAt <= cutoff.timeIntervalSince1970
+                } else {
+                    expired = false
+                }
+                guard expired else { continue }
+                do {
+                    try await deleteRestored(fileId: info.id, fileName: name, folderId: folderId)
+                    RestoreRecordStore.removeByFileId(info.id)
+                    deleted += 1
+                } catch { failed += 1 }
+            }
+            if deleted == 0 && failed == 0 {
+                return "没有过期的临时文件（保留期内的不会删）"
+            }
+            return "已清理 \(deleted) 个过期临时文件（已移入回收站）\(failed > 0 ? "，失败 \(failed) 个下次重试" : "")"
+        } catch {
+            return "清理失败：\(error.localizedDescription)"
+        }
     }
 
-    /// 清空回收站（多路尝试，任一成功即止；全失败如实回报不假装）。
+    /// 立即清空回收站（安卓 clearRecycleNow；咱们接口只达个人空间，家庭空间未接）。
+    func clearRecycleBinNow() async -> String {
+        guard hasCredentials else { return "请先填写天翼账号密码" }
+        do { try await ensureLogin() } catch { return "清空回收站失败：\(error.localizedDescription)" }
+        let result = await clearRecycleBin()
+        if result == "回收站已清空" {
+            UserDefaults.standard.set(Date().timeIntervalSince1970 * 1000,
+                                      forKey: "last_recycle_cleanup_at")
+        }
+        return result
+    }
+
+    /// 清空个人空间回收站（CLEAR_RECYCLE 批量任务，等待完成才报成功）。
     private func clearRecycleBin() async -> String {
         if let r = try? await signedPlainRequest(
             "https://api.cloud.189.cn/batch/createBatchTask.action",
             form: ["type": "CLEAR_RECYCLE", "taskInfos": "[]"]),
-           r["taskId"] != nil {
-            await waitBatchTask(type: "CLEAR_RECYCLE", taskId: "\(r["taskId"]!)")
-            return "回收站已清"
+           let taskId = r["taskId"] {
+            await waitBatchTask(type: "CLEAR_RECYCLE", taskId: "\(taskId)")
+            return "回收站已清空"
         }
-        return "回收站清理未确认（残留文件已进回收站）"
+        return "清空回收站失败：天翼未返回任务"
+    }
+
+    /// 安卓 runOnce 等价触发（iOS 无后台定时）：过期清理 + 回收站间隔到期清理。
+    /// 打开 App / 播放前 / 播放后 / 进设置时调用。
+    func runCleanupOnce() async -> String {
+        guard hasCredentials else { return "" }
+        var parts: [String] = []
+        let sweep = await sweepRestoreFolder()
+        if !sweep.isEmpty { parts.append(sweep) }
+        let interval = RetentionPreference.recycleIntervalMinutes
+        if interval > 0 {
+            let last = UserDefaults.standard.double(forKey: "last_recycle_cleanup_at")
+            let due = Date().timeIntervalSince1970 * 1000 - last >= Double(interval * 60_000)
+            if due {
+                parts.append(await clearRecycleBinNow())
+            }
+        }
+        return parts.joined(separator: "；")
     }
 
     /// 播放取链（复用安卓 FileHelper 逻辑）：先查本地秒传记录日志，
@@ -405,16 +471,18 @@ actor Cloud189 {
     func restoreAndPlayURL(_ cas: CasFile) async throws -> RestoredFile {
         do { try await ensureLogin() } catch { throw StageError(stage: "天翼登录", underlying: error) }
         // 播放前先清超过保留时长没播的过期文件（正在播的除外）
-        _ = await sweepRestoreFolder()
+        _ = await runCleanupOnce()
         let contentKey = cas.md5.lowercased()
 
         // 1) 记录日志复用：fileId 还在盘里就直接取直链
         if let record = RestoreRecordStore.record(contentKey: contentKey) {
             let (_, files) = try await listFolder(record.folderId)
             if let hit = files.values.first(where: { $0.id == record.fileId }), hit.size == cas.size {
-                RestoreRecordStore.touch(cas: cas, fileId: hit.id, folderId: record.folderId)
-                return RestoredFile(url: try await downloadURL(fileId: hit.id),
-                                    fileId: hit.id, fileName: cas.name, folderId: record.folderId)
+                // 核实通过才复用：文件在且能取直链；取链失效往下重新秒传并更新记录
+                if let url = try? await downloadURL(fileId: hit.id) {
+                    RestoreRecordStore.touch(cas: cas, fileId: hit.id, folderId: record.folderId)
+                    return RestoredFile(url: url, fileId: hit.id, fileName: cas.name, folderId: record.folderId)
+                }
             }
             // 记录里的文件已不在（被删/过期清掉），往下收编或重新秒传
         }
@@ -423,10 +491,10 @@ actor Cloud189 {
         let (_, existing) = try await listFolder(folderId)
         // 2) 收编旧版已还原但无记录的文件，避免重复秒传扣额度
         if let hit = existing[cas.name], hit.size == cas.size,
-           hit.md5.isEmpty || hit.md5 == contentKey {
+           hit.md5.isEmpty || hit.md5 == contentKey,
+           let url = try? await downloadURL(fileId: hit.id) {
             RestoreRecordStore.touch(cas: cas, fileId: hit.id, folderId: folderId)
-            return RestoredFile(url: try await downloadURL(fileId: hit.id),
-                                fileId: hit.id, fileName: cas.name, notice: folderNotice, folderId: folderId)
+            return RestoredFile(url: url, fileId: hit.id, fileName: cas.name, notice: folderNotice, folderId: folderId)
         }
 
         // 3) 秒传还原
@@ -626,11 +694,11 @@ enum RestoreRecordStore {
         }
         save(records)
     }
-    static func expired(retentionMinutes: Int, excludingFileId: String?) -> [Record] {
-        let cutoff = Date().timeIntervalSince1970 - TimeInterval(retentionMinutes * 60)
-        return all().filter { $0.lastUsedAt <= cutoff && $0.fileId != excludingFileId }
-    }
     static func remove(contentKey: String) {
         save(all().filter { $0.contentKey != contentKey })
+    }
+    /// 过期文件删成功后同步删记录（安卓 deleteByFileIds）。
+    static func removeByFileId(_ fileId: String) {
+        save(all().filter { $0.fileId != fileId })
     }
 }
