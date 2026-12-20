@@ -17,13 +17,10 @@ jobs:
       - name: Generate project
         run: xcodegen generate
 
-      - name: Install pods
-        run: pod install
-
       - name: Build unsigned app
         run: |
           xcodebuild \
-            -workspace CASPlayer.xcworkspace \
+            -project CASPlayer.xcodeproj \
             -scheme CASPlayer \
             -configuration Release \
             -sdk iphoneos \
