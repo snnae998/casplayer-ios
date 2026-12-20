@@ -593,14 +593,20 @@ struct SeriesDetailView: View {
                     .frame(width: geo.size.width,
                            height: landscape ? geo.size.height : geo.size.width * 9 / 16)
                     .background(Color.black)
+                    .overlay(alignment: .topTrailing) {
+                        // 返回钮放右上，不遮播放器左上标题
+                        if !landscape {
+                            glassButton("chevron.left") { dismiss() }
+                                .padding(.trailing, 16).padding(.top, 54)
+                        }
+                    }
                 }
                 if !landscape || playURL == nil {
                     detailScroll(width: geo.size.width)
                 }
             }
-            // 1.040 全程隐藏导航+贴顶后播放器黑屏不自动播，回退 1.039 已验证布局：
-            // 播放时导航栏在（返回+标题不被遮），未播/横屏隐藏。
-            .navigationBarHidden(playURL == nil || landscape)
+            .ignoresSafeArea(edges: playURL == nil ? [] : .top)
+            .navigationBarHidden(true)
         }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
