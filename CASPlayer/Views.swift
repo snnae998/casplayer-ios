@@ -507,6 +507,7 @@ struct CatalogView: View {
 
 struct SeriesDetailView: View {
     let item: SeriesItem
+    @Environment(\.dismiss) private var dismiss
     @State private var meta = SeriesMeta()
     @State private var episodes: [EpisodeEntry] = []
     @State private var debugKeys = ""
@@ -521,6 +522,7 @@ struct SeriesDetailView: View {
     @State private var showSourcePicker = false
     @State private var progressTick = 0
     @State private var isFavorite = false
+    @State private var watchedIds: Set<Int> = []
 
     /// 同一集的多个来源归成一张卡。
     private var episodeGroups: [[EpisodeEntry]] {
@@ -553,7 +555,7 @@ struct SeriesDetailView: View {
                     detailScroll(width: geo.size.width)
                 }
             }
-            .navigationBarHidden(landscape && playURL != nil)
+            .navigationBarHidden(playURL == nil || landscape)
         }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -582,15 +584,19 @@ struct SeriesDetailView: View {
 
     private func detailScroll(width: CGFloat) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if playURL == nil { header(width: width); infoBlock.padding(.horizontal, 16) }
+            VStack(alignment: .center, spacing: 14) {
+                if playURL == nil {
+                    header(width: width)
+                    infoBlock.padding(.horizontal, 24)
+                }
                 if let errorText {
-                    Text(errorText).foregroundStyle(.red).padding(.horizontal)
+                    Text(errorText).foregroundStyle(.red)
+                        .multilineTextAlignment(.center).padding(.horizontal, 24)
                 }
                 if loading {
-                    HStack { Spacer(); ProgressView(); Spacer() }.padding()
+                    ProgressView().padding()
                 } else if episodes.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(spacing: 6) {
                         if errorText == nil {
                             Text("这部剧暂时没有可取用的集").foregroundStyle(.secondary)
                         }
@@ -599,74 +605,139 @@ struct SeriesDetailView: View {
                                 .font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                     }
-                    .padding(.horizontal)
+                    .padding(.horizontal, 24)
                 } else {
-                    continueButton.padding(.horizontal)
-                    episodeCards
+                    continueButton
+                    iconRow
+                    if let overview = meta.overview {
+                        Text(overview)
+                            .font(.subheadline)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
+                    episodeSections
                 }
             }
-            .padding(.bottom, 24)
+            .padding(.bottom, 28)
         }
+        .ignoresSafeArea(edges: playURL == nil ? .top : [])
     }
 
+    /// 沉浸式头图：全幅铺到顶、约半屏高、底部渐变淡入页面背景；
+    /// 无 backdrop 时海报模糊放大做氛围底 + 居中清晰海报，避免硬裁人脸。
     private func header(width: CGFloat) -> some View {
-        let backdrop = meta.backdropURL ?? meta.posterURL ?? item.posterURL
-        return ZStack(alignment: .bottomLeading) {
-            AsyncImage(url: backdrop) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                ZStack {
-                    Color.secondary.opacity(0.2)
-                    Image(systemName: "film").font(.largeTitle).foregroundStyle(.secondary)
+        let height = width * 1.08
+        return ZStack(alignment: .top) {
+            ZStack(alignment: .bottom) {
+                if let backdrop = meta.backdropURL {
+                    AsyncImage(url: backdrop) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: { Color.secondary.opacity(0.2) }
+                    .frame(width: width, height: height)
+                    .clipped()
+                } else {
+                    AsyncImage(url: meta.posterURL ?? item.posterURL) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: { Color.secondary.opacity(0.2) }
+                    .frame(width: width, height: height)
+                    .clipped()
+                    .blur(radius: 22)
+                    .overlay(Color.black.opacity(0.25))
+                    AsyncImage(url: meta.posterURL ?? item.posterURL) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        ZStack {
+                            Color.secondary.opacity(0.3)
+                            Image(systemName: "film").font(.largeTitle).foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 128, height: 192)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+                    .padding(.bottom, 44)
+                }
+                LinearGradient(colors: [.clear, Color(.systemBackground)],
+                               startPoint: .init(x: 0.5, y: 0.55),
+                               endPoint: .bottom)
+                .frame(height: height * 0.55)
+            }
+            HStack {
+                glassButton("chevron.left") { dismiss() }
+                Spacer()
+                glassButton(isFavorite ? "heart.fill" : "heart") {
+                    isFavorite = FavoritesStore.toggle(item)
                 }
             }
-            .frame(width: width, height: width * 9 / 16)
-            .clipped()
-            LinearGradient(colors: [.clear, .black.opacity(0.75)],
-                           startPoint: .center, endPoint: .bottom)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(meta.title.isEmpty ? item.title : meta.title)
-                    .font(.title2.bold()).foregroundStyle(.white)
-                if !metaLine.isEmpty {
-                    Text(metaLine).font(.subheadline).foregroundStyle(.white.opacity(0.85))
-                }
-            }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.top, 54)
         }
+        .frame(width: width, height: height)
     }
 
+    private func glassButton(_ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 居中信息：剧名 / 季集 / 时长·日期·分级·画质 / 类型，缺失隐藏。
     private var infoBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(spacing: 6) {
+            Text(meta.title.isEmpty ? item.title : meta.title)
+                .font(.title.bold())
+                .multilineTextAlignment(.center)
+            if let target = continueTarget {
+                Text(episodeShort(target))
+                    .font(.headline).foregroundStyle(.secondary)
+            }
+            if !metaLine.isEmpty {
+                Text(metaLine).font(.subheadline).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             if !meta.genres.isEmpty {
                 Text(meta.genres.joined(separator: " · "))
                     .font(.subheadline).foregroundStyle(.secondary)
-            }
-            if let overview = meta.overview {
-                Text(overview).font(.subheadline).lineLimit(3)
+                    .multilineTextAlignment(.center)
             }
         }
+        .padding(.top, -6)
     }
 
     private var metaLine: String {
         var parts: [String] = []
-        if let s = meta.seasonCount { parts.append("\(s) 季") }
-        if let c = meta.episodeCount ?? (episodes.isEmpty ? nil : episodeGroups.count) {
-            parts.append("\(c) 集")
-        }
         if let r = meta.runtime { parts.append("\(r) 分钟") }
         if let y = meta.year { parts.append(y) }
-        if let cat = meta.category { parts.append(cat) }
         if let rating = meta.rating { parts.append("★ \(rating)") }
+        if let q = continueTarget.flatMap({ qualityText($0) }) { parts.append(q) }
+        if let cat = meta.category { parts.append(cat) }
+        if let c = meta.episodeCount { parts.append("共 \(c) 集") }
         return parts.joined(separator: " · ")
+    }
+
+    private func qualityText(_ ep: EpisodeEntry) -> String? {
+        let first = ep.label.split(separator: "·").first?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        return first.isEmpty || first.contains("GB") || first.contains("MB") ? nil : first
+    }
+
+    private var continueTarget: EpisodeEntry? {
+        let record = ProgressStore.latest(seriesKey: seriesKey)
+        return record.flatMap { rec in episodes.first { $0.id == rec.entryId } }
+            ?? episodeGroups.first?.first
     }
 
     private var continueButton: some View {
         let record = ProgressStore.latest(seriesKey: seriesKey)
-        let target = record.flatMap { rec in episodes.first { $0.id == rec.entryId } }
-            ?? episodeGroups.first?.first
+        let target = continueTarget
         let label: String = {
             if let record, let target, record.current > 10 {
-                return "继续播放 \(episodeShort(target)) · \(formatTime(record.current))"
+                return "继续播放 \(formatTime(record.current))"
             }
             if let target { return "播放 \(episodeShort(target))" }
             return "播放"
@@ -675,32 +746,81 @@ struct SeriesDetailView: View {
             if let target { chooseSource(targetGroup(for: target)) }
         } label: {
             Label(preparingId != nil ? "准备中…" : label, systemImage: "play.fill")
-                .frame(maxWidth: .infinity)
+                .font(.headline)
+                .padding(.horizontal, 30).padding(.vertical, 13)
+                .background(Color.blue, in: Capsule())
+                .foregroundStyle(.white)
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
+        .buttonStyle(.plain)
         .disabled(preparingId != nil || target == nil)
+        .opacity(preparingId != nil || target == nil ? 0.5 : 1)
         .id(progressTick)
+    }
+
+    /// 图标排：只放有真实功能的（已看勾选、收藏）。
+    private var iconRow: some View {
+        HStack(spacing: 34) {
+            Button {
+                if let target = continueTarget {
+                    watchedIds = WatchedStore.toggle(seriesKey: seriesKey, entryId: target.id)
+                }
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: isTargetWatched ? "checkmark.circle.fill" : "checkmark.circle")
+                        .font(.title2)
+                        .foregroundStyle(isTargetWatched ? Color.blue : Color.secondary)
+                    Text("已看").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            Button {
+                isFavorite = FavoritesStore.toggle(item)
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: isFavorite ? "heart.fill" : "heart")
+                        .font(.title2)
+                        .foregroundStyle(isFavorite ? Color.red : Color.secondary)
+                    Text("收藏").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var isTargetWatched: Bool {
+        guard let target = continueTarget else { return false }
+        return watchedIds.contains(target.id)
     }
 
     private func targetGroup(for ep: EpisodeEntry) -> [EpisodeEntry] {
         episodeGroups.first { $0.contains { $0.id == ep.id } } ?? [ep]
     }
 
-    private var episodeCards: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: 14) {
-                ForEach(episodeGroups, id: \.first!.id) { group in
-                    episodeCard(group)
+    private var episodeSections: some View {
+        let seasons = Dictionary(grouping: episodeGroups) { $0.first?.season ?? 1 }
+        return VStack(alignment: .leading, spacing: 18) {
+            ForEach(seasons.keys.sorted(), id: \.self) { season in
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("第\(season)季").font(.title3.bold())
+                        .padding(.horizontal, 16)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 14) {
+                            ForEach(seasons[season] ?? [], id: \.first!.id) { group in
+                                episodeCard(group)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
                 }
             }
-            .padding(.horizontal, 16)
         }
     }
 
     private func episodeCard(_ group: [EpisodeEntry]) -> some View {
         let ep = group[0]
         let still = ep.stillURL ?? meta.backdropURL ?? meta.posterURL ?? item.posterURL
+        let isCurrent = group.contains { $0.id == playingId }
+            || group.contains { $0.id == continueTarget?.id }
         return Button {
             chooseSource(group)
         } label: {
@@ -722,8 +842,18 @@ struct SeriesDetailView: View {
                     } else if group.contains(where: { $0.id == preparingId }) {
                         ProgressView().padding(6)
                     }
+                    if group.contains(where: { watchedIds.contains($0.id) }) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.white, Color.blue)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                            .padding(6)
+                    }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(isCurrent ? Color.blue : Color.clear, lineWidth: 2.5)
+                )
                 Text(episodeShort(ep))
                     .font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
                 if let overview = ep.overview {
@@ -764,6 +894,7 @@ struct SeriesDetailView: View {
 
     private func load() async {
         isFavorite = FavoritesStore.contains(item)
+        watchedIds = WatchedStore.all(seriesKey: seriesKey)
         guard let tmdbId = item.tmdbId else {
             loading = false
             errorText = "这条目没有 tmdb_id，无法打开详情"
@@ -805,6 +936,22 @@ struct SeriesDetailView: View {
         } catch {
             errorText = error.localizedDescription
         }
+    }
+}
+
+/// 本地已看标记：按剧存条目 id 集合。
+enum WatchedStore {
+    private static func key(_ seriesKey: String) -> String { "watched_\(seriesKey)" }
+
+    static func all(seriesKey: String) -> Set<Int> {
+        Set(UserDefaults.standard.array(forKey: key(seriesKey)) as? [Int] ?? [])
+    }
+
+    static func toggle(seriesKey: String, entryId: Int) -> Set<Int> {
+        var ids = all(seriesKey: seriesKey)
+        if ids.contains(entryId) { ids.remove(entryId) } else { ids.insert(entryId) }
+        UserDefaults.standard.set(Array(ids), forKey: key(seriesKey))
+        return ids
     }
 }
 
