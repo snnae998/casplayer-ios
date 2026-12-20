@@ -209,35 +209,54 @@ actor Cloud189 {
         return (v?.isEmpty == false) ? v! : "CASPlayer"
     }
 
+    /// 保存设置后预建还原文件夹（失败不阻断，播放时再建）。
+    func precreateRestoreFolder() async {
+        guard hasCredentials else { return }
+        _ = try? await ensureCasPlayerFolder()
+    }
+
     /// 确保还原文件夹存在并返回 folderId。建失败明确报错，绝不静默落根目录。
-    /// 安卓版走 /api/open/file/createFolder.action，参数含 parentFolderId/folderName/relativePath；
-    /// 个人云签名接口同名 createFolder.action，relativePath 缺失会被拒，故带上并多路尝试、建后回查核对。
+    /// 根因（1.037 真机 sessionsignature is not match）：安卓版建文件夹走网页端
+    /// cloud.189.cn/api/open/file/createFolder.action（登录 Cookie 鉴权、表单参数
+    /// parentFolderId/folderName/relativePath），不是 api.cloud.189.cn 签名接口；
+    /// 签名接口没有这个方法，硬套签名必然对不上。故先走网页端，签名路只作兜底。
     private func ensureCasPlayerFolder() async throws -> String {
+        try await ensureLogin()
         let name = Self.restoreFolderName
         let (folders, _) = try await listFolder("-11")
         if let id = folders[name] { return id }
 
-        let attempts: [(String, String, [String: String])] = [
-            ("POST", "https://api.cloud.189.cn/createFolder.action",
-             ["parentFolderId": "-11", "folderName": name, "relativePath": ""]),
-            ("GET", "https://api.cloud.189.cn/createFolder.action",
-             ["parentFolderId": "-11", "folderName": name, "relativePath": ""]),
-            ("POST", "https://api.cloud.189.cn/createFolder.action",
-             ["parentFolderId": "-11", "folderName": name]),
-        ]
         var lastDetail = ""
-        for (method, url, params) in attempts {
-            do {
-                let r = try await signedRequest(method, url, params: params)
+        // 网页端接口（安卓同款）：Cookie 鉴权，POST 表单
+        do {
+            let text = try await httpText(
+                "POST", URL(string: "https://cloud.189.cn/api/open/file/createFolder.action")!,
+                form: ["parentFolderId": "-11", "folderName": name, "relativePath": ""],
+                headers: ["Referer": "https://cloud.189.cn/web/main/",
+                          "Accept": "application/json;charset=UTF-8"])
+            if let r = try? jsonDict(text) {
                 if let id = Self.folderId(from: r) { return id }
                 lastDetail = Self.serverDetail(r)
-                let (again, _) = try await listFolder("-11")
-                if let id = again[name] { return id }
-            } catch {
-                lastDetail = error.localizedDescription
+            } else {
+                lastDetail = String(text.prefix(120))
             }
+            let (again, _) = try await listFolder("-11")
+            if let id = again[name] { return id }
+        } catch {
+            lastDetail = error.localizedDescription
         }
-        throw Cloud189Error.message("天翼还原文件夹「\(name)」创建失败\(lastDetail.isEmpty ? "" : "：\(lastDetail)")。请在天翼个人云根目录手动建一个同名文件夹后重试。")
+        // 兜底：签名接口（大概率仍拒，仅防网页端临时不可用）
+        do {
+            let r = try await signedRequest("POST", "https://api.cloud.189.cn/createFolder.action",
+                                            params: ["parentFolderId": "-11", "folderName": name, "relativePath": ""])
+            if let id = Self.folderId(from: r) { return id }
+            if lastDetail.isEmpty { lastDetail = Self.serverDetail(r) }
+            let (again, _) = try await listFolder("-11")
+            if let id = again[name] { return id }
+        } catch {
+            if lastDetail.isEmpty { lastDetail = error.localizedDescription }
+        }
+        throw Cloud189Error.message("天翼还原文件夹「\(name)」创建失败\(lastDetail.isEmpty ? "" : "：\(lastDetail)")，请稍后重试播放。")
     }
 
     private static func folderId(from r: [String: Any]) -> String? {
