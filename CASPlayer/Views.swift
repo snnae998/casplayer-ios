@@ -232,6 +232,7 @@ struct CatalogView: View {
 
 struct SeriesDetailView: View {
     let item: SeriesItem
+    @State private var meta = SeriesMeta()
     @State private var episodes: [EpisodeEntry] = []
     @State private var debugKeys = ""
     @State private var loading = true
@@ -240,83 +241,237 @@ struct SeriesDetailView: View {
     @State private var playURL: URL?
     @State private var playTitle = ""
     @State private var playingId: Int?
+    @State private var startTime: TimeInterval = 0
+    @State private var sourceChoices: [EpisodeEntry] = []
+    @State private var showSourcePicker = false
+    @State private var progressTick = 0
+
+    /// 同一集的多个来源归成一张卡。
+    private var episodeGroups: [[EpisodeEntry]] {
+        var order: [String] = []
+        var map: [String: [EpisodeEntry]] = [:]
+        for ep in episodes {
+            let key = "\(ep.season ?? 0)-\(ep.episode ?? ep.id)"
+            if map[key] == nil { order.append(key) }
+            map[key, default: []].append(ep)
+        }
+        return order.compactMap { map[$0] }
+    }
 
     var body: some View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
             VStack(spacing: 0) {
                 if let playURL {
-                    PlayerView(url: playURL, title: playTitle)
-                        .frame(width: geo.size.width,
-                               height: landscape ? geo.size.height : geo.size.width * 9 / 16)
-                        .background(Color.black)
+                    PlayerView(url: playURL, title: playTitle, startTime: startTime) { current, total in
+                        if let playingId {
+                            ProgressStore.save(seriesKey: seriesKey, entryId: playingId,
+                                               current: current, total: total)
+                        }
+                    }
+                    .frame(width: geo.size.width,
+                           height: landscape ? geo.size.height : geo.size.width * 9 / 16)
+                    .background(Color.black)
                 }
                 if !landscape || playURL == nil {
-                    episodeList
+                    detailScroll(width: geo.size.width)
                 }
             }
             .navigationBarHidden(landscape && playURL != nil)
         }
-    }
-
-    private var episodeList: some View {
-        List {
-            if let errorText {
-                Text(errorText).foregroundStyle(.red)
-            }
-            if loading {
-                HStack { Spacer(); ProgressView(); Spacer() }
-            } else if episodes.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("这部剧暂时没有可取用的集")
-                        .foregroundStyle(.secondary)
-                    if !debugKeys.isEmpty {
-                        Text("调试：详情返回结构 \(debugKeys)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                }
-            }
-            ForEach(episodes) { ep in
-                Button {
-                    Task { await play(ep) }
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(episodeTitle(ep))
-                                .foregroundStyle(.primary)
-                            if !ep.label.isEmpty {
-                                Text(ep.label)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        if preparingId == ep.id {
-                            ProgressView()
-                        } else {
-                            Image(systemName: playingId == ep.id ? "speaker.wave.2.fill" : "play.circle.fill")
-                                .foregroundStyle(.tint)
-                        }
-                    }
-                }
-                .disabled(preparingId != nil)
-            }
-        }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        .confirmationDialog("选择来源", isPresented: $showSourcePicker, titleVisibility: .visible) {
+            ForEach(sourceChoices) { ep in
+                Button(ep.label.isEmpty ? ep.name : ep.label) {
+                    Task { await play(ep) }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
     }
 
-    private func episodeTitle(_ ep: EpisodeEntry) -> String {
+    private var seriesKey: String { item.tmdbId.map(String.init) ?? item.id }
+
+    private func detailScroll(width: CGFloat) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if playURL == nil { header(width: width); infoBlock.padding(.horizontal, 16) }
+                if let errorText {
+                    Text(errorText).foregroundStyle(.red).padding(.horizontal)
+                }
+                if loading {
+                    HStack { Spacer(); ProgressView(); Spacer() }.padding()
+                } else if episodes.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("这部剧暂时没有可取用的集").foregroundStyle(.secondary)
+                        if !debugKeys.isEmpty {
+                            Text("调试：详情返回结构 \(debugKeys)")
+                                .font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
+                    .padding(.horizontal)
+                } else {
+                    continueButton.padding(.horizontal)
+                    episodeCards
+                }
+            }
+            .padding(.bottom, 24)
+        }
+    }
+
+    private func header(width: CGFloat) -> some View {
+        let backdrop = meta.backdropURL ?? meta.posterURL ?? item.posterURL
+        return ZStack(alignment: .bottomLeading) {
+            AsyncImage(url: backdrop) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                ZStack {
+                    Color.secondary.opacity(0.2)
+                    Image(systemName: "film").font(.largeTitle).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: width, height: width * 9 / 16)
+            .clipped()
+            LinearGradient(colors: [.clear, .black.opacity(0.75)],
+                           startPoint: .center, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(meta.title.isEmpty ? item.title : meta.title)
+                    .font(.title2.bold()).foregroundStyle(.white)
+                if !metaLine.isEmpty {
+                    Text(metaLine).font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private var infoBlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !meta.genres.isEmpty {
+                Text(meta.genres.joined(separator: " · "))
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if let overview = meta.overview {
+                Text(overview).font(.subheadline).lineLimit(3)
+            }
+        }
+    }
+
+    private var metaLine: String {
+        var parts: [String] = []
+        if let s = meta.seasonCount { parts.append("\(s) 季") }
+        if let c = meta.episodeCount ?? (episodes.isEmpty ? nil : episodeGroups.count) {
+            parts.append("\(c) 集")
+        }
+        if let r = meta.runtime { parts.append("\(r) 分钟") }
+        if let y = meta.year { parts.append(y) }
+        if let cat = meta.category { parts.append(cat) }
+        if let rating = meta.rating { parts.append("★ \(rating)") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var continueButton: some View {
+        let record = ProgressStore.latest(seriesKey: seriesKey)
+        let target = record.flatMap { rec in episodes.first { $0.id == rec.entryId } }
+            ?? episodeGroups.first?.first
+        let label: String = {
+            if let record, let target, record.current > 10 {
+                return "继续播放 \(episodeShort(target)) · \(formatTime(record.current))"
+            }
+            if let target { return "播放 \(episodeShort(target))" }
+            return "播放"
+        }()
+        return Button {
+            if let target { chooseSource(targetGroup(for: target)) }
+        } label: {
+            Label(preparingId != nil ? "准备中…" : label, systemImage: "play.fill")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(preparingId != nil || target == nil)
+        .id(progressTick)
+    }
+
+    private func targetGroup(for ep: EpisodeEntry) -> [EpisodeEntry] {
+        episodeGroups.first { $0.contains { $0.id == ep.id } } ?? [ep]
+    }
+
+    private var episodeCards: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 14) {
+                ForEach(episodeGroups, id: \.first!.id) { group in
+                    episodeCard(group)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func episodeCard(_ group: [EpisodeEntry]) -> some View {
+        let ep = group[0]
+        let still = ep.stillURL ?? meta.backdropURL ?? meta.posterURL ?? item.posterURL
+        return Button {
+            chooseSource(group)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack(alignment: .bottomLeading) {
+                    AsyncImage(url: still) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        ZStack {
+                            Color.secondary.opacity(0.2)
+                            Image(systemName: "play.rectangle").foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(width: 220, height: 124)
+                    .clipped()
+                    if group.contains(where: { $0.id == playingId }) {
+                        Image(systemName: "speaker.wave.2.fill")
+                            .foregroundStyle(.white).padding(6)
+                    } else if group.contains(where: { $0.id == preparingId }) {
+                        ProgressView().padding(6)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                Text(episodeShort(ep))
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                if let overview = ep.overview {
+                    Text(overview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Text(group.map(\.label).filter { !$0.isEmpty }.joined(separator: " / "))
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(width: 220, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .disabled(preparingId != nil)
+    }
+
+    private func chooseSource(_ group: [EpisodeEntry]) {
+        if group.count == 1 {
+            Task { await play(group[0]) }
+        } else {
+            sourceChoices = group
+            showSourcePicker = true
+        }
+    }
+
+    private func episodeShort(_ ep: EpisodeEntry) -> String {
         if let season = ep.season, let episode = ep.episode {
-            return "S\(season)E\(episode) · \(ep.name)"
+            return "S\(season)E\(episode) · 第\(episode)集"
         }
-        if let episode = ep.episode {
-            return "第\(episode)集 · \(ep.name)"
-        }
+        if let episode = ep.episode { return "第\(episode)集" }
         return ep.name
+    }
+
+    private func formatTime(_ seconds: TimeInterval) -> String {
+        let s = Int(seconds)
+        return s >= 3600
+            ? String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
+            : String(format: "%02d:%02d", s / 60, s % 60)
     }
 
     private func load() async {
@@ -327,6 +482,7 @@ struct SeriesDetailView: View {
         }
         do {
             let detail = try await CasPool.shared.seriesDetail(tmdbId: tmdbId)
+            meta = detail.meta
             episodes = detail.episodes
             debugKeys = detail.debugKeys
         } catch {
@@ -351,12 +507,50 @@ struct SeriesDetailView: View {
             do { url = try await Cloud189.shared.restoreAndPlayURL(cas) }
             catch let e as StageError { throw e }
             catch { throw StageError(stage: "天翼秒传还原", underlying: error) }
+            let record = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)
+            startTime = (record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0
             playURL = url
             playTitle = cas.name
             playingId = ep.id
+            progressTick += 1
         } catch {
             errorText = error.localizedDescription
         }
+    }
+}
+
+/// 本地播放进度：按剧+条目存 UserDefaults，继续播放从记录位置续播。
+enum ProgressStore {
+    struct Record {
+        let entryId: Int
+        let current: TimeInterval
+        let total: TimeInterval
+        let updatedAt: Date
+    }
+
+    private static func key(_ seriesKey: String) -> String { "progress_\(seriesKey)" }
+
+    static func save(seriesKey: String, entryId: Int, current: TimeInterval, total: TimeInterval) {
+        guard current > 0 else { return }
+        var dict = UserDefaults.standard.dictionary(forKey: key(seriesKey)) as? [String: [Double]] ?? [:]
+        dict[String(entryId)] = [current, total, Date().timeIntervalSince1970]
+        UserDefaults.standard.set(dict, forKey: key(seriesKey))
+    }
+
+    static func record(seriesKey: String, entryId: Int) -> Record? {
+        let dict = UserDefaults.standard.dictionary(forKey: key(seriesKey)) as? [String: [Double]] ?? [:]
+        guard let v = dict[String(entryId)], v.count >= 3 else { return nil }
+        return Record(entryId: entryId, current: v[0], total: v[1],
+                      updatedAt: Date(timeIntervalSince1970: v[2]))
+    }
+
+    static func latest(seriesKey: String) -> Record? {
+        let dict = UserDefaults.standard.dictionary(forKey: key(seriesKey)) as? [String: [Double]] ?? [:]
+        return dict.compactMap { k, v -> Record? in
+            guard let id = Int(k), v.count >= 3 else { return nil }
+            return Record(entryId: id, current: v[0], total: v[1],
+                          updatedAt: Date(timeIntervalSince1970: v[2]))
+        }.max { $0.updatedAt < $1.updatedAt }
     }
 }
 
