@@ -608,6 +608,7 @@ struct SeriesDetailView: View {
             }
         }
         .task { await load() }
+        .onDisappear { cleanupPlayingFileIfEnabled() }
         .confirmationDialog("选择来源", isPresented: $showSourcePicker, titleVisibility: .visible) {
             ForEach(sourceChoices) { ep in
                 Button(ep.label.isEmpty ? ep.name : ep.label) {
@@ -1003,12 +1004,16 @@ struct SeriesDetailView: View {
         }
     }
 
+    /// 看完清理还原文件（开关开时）：播完/切集/离开详情都清，不用等播完。
+    private func cleanupPlayingFileIfEnabled() {
+        guard UserDefaults.standard.bool(forKey: "cleanup_after_play"), let file = playingFile else { return }
+        playingFile = nil
+        Task { await Cloud189.shared.deleteRestored(fileId: file.fileId, fileName: file.fileName) }
+    }
+
     /// 播完自动下一集（设置页开关，默认开）：同来源序号优先。
     private func playNextIfEnabled() {
-        // 播完清理还原文件（设置页开关，默认关）：先记下当前文件再切下一集
-        if UserDefaults.standard.bool(forKey: "cleanup_after_play"), let file = playingFile {
-            Task { await Cloud189.shared.deleteRestored(fileId: file.fileId, fileName: file.fileName) }
-        }
+        cleanupPlayingFileIfEnabled()
         let enabled = UserDefaults.standard.object(forKey: "auto_next") as? Bool ?? true
         guard enabled, let playingId,
               let idx = episodeGroups.firstIndex(where: { $0.contains { $0.id == playingId } }),
@@ -1035,6 +1040,7 @@ struct SeriesDetailView: View {
             do { restored = try await Cloud189.shared.restoreAndPlayURL(cas) }
             catch let e as StageError { throw e }
             catch { throw StageError(stage: "天翼秒传还原", underlying: error) }
+            if playingFile?.fileId != restored.fileId { cleanupPlayingFileIfEnabled() }
             let record = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)
             startTime = (record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0
             playURL = restored.url
@@ -1173,7 +1179,7 @@ struct SettingsView: View {
                     divider
                     toggleRow("captions.bubble.fill", Color(red:0.05,green:0.65,blue:0.55), "字幕默认开启", $subtitleDefault)
                     divider
-                    toggleRow("trash.fill", .red, "播完清理还原文件", $cleanupAfterPlay)
+                    toggleRow("trash.fill", .red, "看完清理还原文件", $cleanupAfterPlay)
                 }
 
                 section("关于") {
@@ -1420,6 +1426,7 @@ struct Cloud189EditView: View {
                         cloudUser = name
                         password = ""
                         await state.refresh()
+                        Task { await Cloud189.shared.precreateRestoreFolder() }
                         dismiss()
                     }
                 }
@@ -1473,6 +1480,7 @@ struct RestoreFolderEditView: View {
                         UserDefaults.standard.set(v, forKey: "restore_folder")
                         restoreFolder = v
                     }
+                    Task { await Cloud189.shared.precreateRestoreFolder() }
                     dismiss()
                 }
             }
