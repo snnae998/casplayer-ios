@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 final class AppState: ObservableObject {
@@ -556,6 +557,8 @@ struct SeriesDetailView: View {
     @State private var progressTick = 0
     @State private var isFavorite = false
     @State private var watchedIds: Set<Int> = []
+    /// TMDB 背景图预加载完成才赋值，淡入覆盖模糊海报底，避免先卡后图跳变。
+    @State private var backdropImage: UIImage?
 
     /// 同一集的多个来源归成一张卡。
     private var episodeGroups: [[EpisodeEntry]] {
@@ -664,32 +667,20 @@ struct SeriesDetailView: View {
         let height = width * 1.08
         return ZStack(alignment: .top) {
             ZStack(alignment: .bottom) {
-                if let backdrop = meta.backdropURL {
-                    AsyncImage(url: backdrop) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: { Color.secondary.opacity(0.2) }
-                    .frame(width: width, height: height)
-                    .clipped()
-                } else {
-                    AsyncImage(url: meta.posterURL ?? item.posterURL) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: { Color.secondary.opacity(0.2) }
-                    .frame(width: width, height: height)
-                    .clipped()
-                    .blur(radius: 22)
-                    .overlay(Color.black.opacity(0.25))
-                    AsyncImage(url: meta.posterURL ?? item.posterURL) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        ZStack {
-                            Color.secondary.opacity(0.3)
-                            Image(systemName: "film").font(.largeTitle).foregroundStyle(.white)
-                        }
-                    }
-                    .frame(width: 128, height: 192)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
-                    .padding(.bottom, 44)
+                // 稳定占位：海报模糊全幅打底（不显示中间卡），背景图预加载完淡入覆盖，布局不变不跳变。
+                AsyncImage(url: meta.posterURL ?? item.posterURL) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: { Color.secondary.opacity(0.2) }
+                .frame(width: width, height: height)
+                .clipped()
+                .blur(radius: 22)
+                .overlay(Color.black.opacity(0.25))
+                if let backdropImage {
+                    Image(uiImage: backdropImage)
+                        .resizable().scaledToFill()
+                        .frame(width: width, height: height)
+                        .clipped()
+                        .transition(.opacity)
                 }
                 LinearGradient(colors: [.clear, Color(.systemBackground)],
                                startPoint: .init(x: 0.5, y: 0.55),
@@ -974,11 +965,22 @@ struct SeriesDetailView: View {
             meta = detail.meta
             episodes = detail.episodes
             debugKeys = detail.debugKeys
+            // 已有元数据/集列表先显示，不等 TMDB 补图转圈
+            loading = false
+            if let backdrop = meta.backdropURL { await preloadBackdrop(backdrop) }
             await enrichFromTMDB(tmdbId: tmdbId)
         } catch {
             errorText = error.localizedDescription
+            loading = false
         }
-        loading = false
+    }
+
+    /// 背景图先下载解码完再淡入，避免 AsyncImage 占位到成图跳变。
+    private func preloadBackdrop(_ url: URL) async {
+        guard backdropImage == nil,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let image = UIImage(data: data) else { return }
+        withAnimation(.easeInOut(duration: 0.45)) { backdropImage = image }
     }
 
     /// 填了 TMDB Key 才请求：补 backdrop（池子不给）与集剧照/集标题/集简介。
@@ -988,6 +990,7 @@ struct SeriesDetailView: View {
         guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: seasons) else { return }
         let backdropEnabled = UserDefaults.standard.object(forKey: "tmdb_backdrop") as? Bool ?? true
         if backdropEnabled, meta.backdropURL == nil { meta.backdropURL = extra.backdropURL }
+        if backdropEnabled, let backdrop = meta.backdropURL { await preloadBackdrop(backdrop) }
         episodes = episodes.map { ep in
             var ep = ep
             if let season = ep.season, let episode = ep.episode,
