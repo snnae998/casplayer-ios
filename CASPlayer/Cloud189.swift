@@ -28,6 +28,9 @@ actor Cloud189 {
         return URLSession(configuration: cfg)
     }()
 
+    /// 正在播的还原文件 id，清扫时排除。
+    var currentPlayingFileId: String?
+    func setPlayingFileId(_ id: String?) { currentPlayingFileId = id }
     private var sessionKey: String?
     private var sessionSecret: String?
 
@@ -338,6 +341,57 @@ actor Cloud189 {
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
         return false
+    }
+
+
+    /// 启动/进设置清扫：开关开时删还原文件夹残留旧文件（正在播的除外）+ 清回收站，防盘爆。
+    /// 返回摘要；单文件失败计入摘要不中断整轮。
+    func sweepRestoreFolder() async -> String {
+        guard UserDefaults.standard.bool(forKey: "cleanup_after_play"), hasCredentials else { return "" }
+        do {
+            try await ensureLogin()
+            let (folders, _) = try await listFolder("-11")
+            guard let folderId = folders[Self.restoreFolderName] else {
+                return "清扫：还原文件夹不存在，无残留"
+            }
+            let (_, files) = try await listFolder(folderId)
+            var deleted = 0, failed = 0
+            for (name, info) in files where info.id != currentPlayingFileId {
+                do {
+                    try await deleteRestored(fileId: info.id, fileName: name, folderId: folderId)
+                    deleted += 1
+                } catch { failed += 1 }
+            }
+            let recycle = await clearRecycleBin()
+            return "清扫完成：删残留 \(deleted) 个\(failed > 0 ? "，失败 \(failed) 个" : "")；\(recycle)"
+        } catch {
+            return "清扫失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 清空回收站（多路尝试，任一成功即止；全失败如实回报不假装）。
+    private func clearRecycleBin() async -> String {
+        _ = try? await httpText("GET", URL(string: "https://cloud.189.cn/web/main/")!)
+        let cookie = Self.cookieHeader(for: "https://cloud.189.cn/")
+        let webAttempts: [(String, [String: String])] = [
+            ("https://cloud.189.cn/api/open/batch/createBatchTask.action",
+             ["type": "EMPTY_RECYCLE", "taskInfos": "[]"]),
+            ("https://cloud.189.cn/api/open/file/clearRecycleBin.action", [:]),
+        ]
+        for (url, form) in webAttempts {
+            if let text = try? await httpText("POST", URL(string: url)!, form: form,
+                headers: ["Referer": "https://cloud.189.cn/web/main/",
+                          "Accept": "application/json;charset=UTF-8", "Cookie": cookie]),
+               let r = try? jsonDict(text) {
+                let code = (r["res_code"] as? NSNumber)?.intValue ?? (r["code"] as? NSNumber)?.intValue
+                if code == 0 || code == 200 { return "回收站已清" }
+            }
+        }
+        if let r = try? await signedRequest("POST", "https://api.cloud.189.cn/clearRecycleBin.action", params: [:]) {
+            let code = (r["res_code"] as? NSNumber)?.intValue
+            if code == 0 { return "回收站已清" }
+        }
+        return "回收站清理接口未确认（残留文件已进回收站，空间稍后自动释放）"
     }
 
     /// 秒传还原 CAS 并返回播放直链。池子没命中明确报错，不假装成功。
