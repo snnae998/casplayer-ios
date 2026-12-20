@@ -220,7 +220,7 @@ actor Cloud189 {
 
     /// 秒传还原 CAS 并返回播放直链。池子没命中明确报错，不假装成功。
     func restoreAndPlayURL(_ cas: CasFile) async throws -> URL {
-        try await ensureLogin()
+        do { try await ensureLogin() } catch { throw StageError(stage: "天翼登录", underlying: error) }
         let folderId = try await ensureCasPlayerFolder()
         let (_, existing) = try await listFolder(folderId)
         if let hit = existing[cas.name], hit.size == cas.size {
@@ -349,7 +349,7 @@ actor Cloud189 {
                 "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: allowed) ?? $0.value)"
             }.joined(separator: "&").utf8)
         }
-        let (data, _) = try await session.data(for: req)
+        let (data, _) = try await Net.data(for: req, cookies: true)
         return String(data: data, encoding: .utf8) ?? ""
     }
 
