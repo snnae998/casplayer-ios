@@ -493,7 +493,15 @@ struct CatalogView: View {
             }
             .padding()
             if loading {
-                ProgressView().padding()
+                VStack(spacing: 8) {
+                    ProgressView()
+                    if !items.isEmpty {
+                        Text("已加载 \(items.count) 部，正在继续加载…")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding()
             } else if !items.isEmpty && !searching {
                 // 加载计数：真机可直接核对片源是否加全
                 Text(totalCount.map { "已加载 \(items.count) 部 · 片池共 \($0) 部（含无源条目）" }
@@ -526,8 +534,15 @@ struct CatalogView: View {
         loading = true
         defer { loading = false }
         do {
-            // 安全上限 100 页防接口异常死循环；整页原始条目为 0 时 parse 已置 hasMore=false
-            for _ in 0..<100 {
+            // 明确结束条件（test03 转圈不停教训：只有 hasMore/rawCount 两个
+            // 出口，has_more 恒真或每页返回同一页时会跑满 100 页）：
+            // 1) 接口说没下一页 / 整页为空；2) 本页签名与上一页相同（重复页）；
+            // 3) 已见原始条目数达到 total；4) 连续 2 页无新增；
+            // 5) 上限 30 页。任一触发都置 hasMore=false 防 onAppear 再触发。
+            var lastSignature: String?
+            var seenRawIds = Set(items.map(\.id))
+            var noFreshPages = 0
+            for _ in 0..<30 {
                 guard hasMore else { break }
                 let result = try await CasPool.shared.catalog(page: page)
                 let known = Set(items.map(\.id))
@@ -537,8 +552,24 @@ struct CatalogView: View {
                 if let total = result.total { totalCount = total }
                 page += 1
                 cancelRetries = 0
-                if result.rawCount == 0 { break }
+                if result.rawCount == 0 { hasMore = false; break }
+                let signature = result.rawIds.joined(separator: ",")
+                if !signature.isEmpty, signature == lastSignature {
+                    hasMore = false; break
+                }
+                lastSignature = signature
+                seenRawIds.formUnion(result.rawIds)
+                if let total = totalCount, total > 0, seenRawIds.count >= total {
+                    hasMore = false; break
+                }
+                if fresh.isEmpty {
+                    noFreshPages += 1
+                    if noFreshPages >= 2 { hasMore = false; break }
+                } else {
+                    noFreshPages = 0
+                }
             }
+            if hasMore { hasMore = false }  // 达到 30 页上限也停，不再续拉
             errorText = nil
         } catch {
             // 取消不是错误：.task(id:) 切 id / 切标签页都会取消在途加载。
