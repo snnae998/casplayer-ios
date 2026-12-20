@@ -363,7 +363,7 @@ actor Cloud189 {
     /// 启动/进设置清扫：开关开时删还原文件夹残留旧文件（正在播的除外）+ 清回收站，防盘爆。
     /// 返回摘要；单文件失败计入摘要不中断整轮。
     func sweepRestoreFolder() async -> String {
-        guard UserDefaults.standard.bool(forKey: "cleanup_after_play"), hasCredentials else { return "" }
+        guard CleanupSwitch.isOn, hasCredentials else { return "" }
         do {
             try await ensureLogin()
             let (folders, _) = try await listFolder("-11")
