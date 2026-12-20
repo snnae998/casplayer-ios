@@ -209,21 +209,56 @@ actor Cloud189 {
         return (v?.isEmpty == false) ? v! : "CASPlayer"
     }
 
+    /// 确保还原文件夹存在并返回 folderId。建失败明确报错，绝不静默落根目录。
+    /// 安卓版走 /api/open/file/createFolder.action，参数含 parentFolderId/folderName/relativePath；
+    /// 个人云签名接口同名 createFolder.action，relativePath 缺失会被拒，故带上并多路尝试、建后回查核对。
     private func ensureCasPlayerFolder() async throws -> String {
         let name = Self.restoreFolderName
         let (folders, _) = try await listFolder("-11")
         if let id = folders[name] { return id }
-        do {
-            let r = try await signedRequest("POST", "https://api.cloud.189.cn/createFolder.action", params: [
-                "parentFolderId": "-11", "folderName": name,
-            ])
-            if let id = r["id"] { return "\(id)" }
-            let (again, _) = try await listFolder("-11")
-            if let id = again[name] { return id }
-        } catch {
-            // 建目录失败就落根目录，不阻断播放
+
+        let attempts: [(String, String, [String: String])] = [
+            ("POST", "https://api.cloud.189.cn/createFolder.action",
+             ["parentFolderId": "-11", "folderName": name, "relativePath": ""]),
+            ("GET", "https://api.cloud.189.cn/createFolder.action",
+             ["parentFolderId": "-11", "folderName": name, "relativePath": ""]),
+            ("POST", "https://api.cloud.189.cn/createFolder.action",
+             ["parentFolderId": "-11", "folderName": name]),
+        ]
+        var lastDetail = ""
+        for (method, url, params) in attempts {
+            do {
+                let r = try await signedRequest(method, url, params: params)
+                if let id = Self.folderId(from: r) { return id }
+                lastDetail = Self.serverDetail(r)
+                let (again, _) = try await listFolder("-11")
+                if let id = again[name] { return id }
+            } catch {
+                lastDetail = error.localizedDescription
+            }
         }
-        return "-11"
+        throw Cloud189Error.message("天翼还原文件夹「\(name)」创建失败\(lastDetail.isEmpty ? "" : "：\(lastDetail)")。请在天翼个人云根目录手动建一个同名文件夹后重试。")
+    }
+
+    private static func folderId(from r: [String: Any]) -> String? {
+        for key in ["id", "folderId", "fileId"] {
+            if let v = r[key] {
+                let s = "\(v)"
+                if !s.isEmpty && s != "-11" && s != "0" { return s }
+            }
+        }
+        if let data = r["data"] as? [String: Any] { return folderId(from: data) }
+        return nil
+    }
+
+    private static func serverDetail(_ r: [String: Any]) -> String {
+        for key in ["res_message", "errorMessage", "msg", "message", "errorMsg"] {
+            if let s = r[key] as? String, !s.isEmpty { return s }
+        }
+        for key in ["res_code", "errorCode", "code"] {
+            if let v = r[key] { return "code=\(v)" }
+        }
+        return ""
     }
 
     struct RestoredFile {
@@ -279,7 +314,7 @@ actor Cloud189 {
             }
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
-        throw Cloud189Error.message("秒传已提交但目录里没核对到文件，去天翼网页端看 CASPlayer 文件夹确认")
+        throw Cloud189Error.message("秒传已提交但目录里没核对到文件，去天翼网页端看「\(Self.restoreFolderName)」文件夹确认")
     }
 
     private func downloadURL(fileId: String) async throws -> URL {
