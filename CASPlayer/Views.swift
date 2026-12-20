@@ -638,6 +638,9 @@ struct SeriesDetailView: View {
     @State private var watchedIds: Set<Int> = []
     /// TMDB 背景图预加载完成才赋值，淡入覆盖模糊海报底，避免先卡后图跳变。
     @State private var backdropImage: UIImage?
+    /// 片池海报预加载：拿到真实宽高比后背景容器按比例收紧，
+    /// 横版图不再留模糊空区、竖版海报完整显示两侧模糊填充。
+    @State private var posterImage: UIImage?
 
     /// 同一集的多个来源归成一张卡。
     private var episodeGroups: [[EpisodeEntry]] {
@@ -981,7 +984,7 @@ struct SeriesDetailView: View {
                 immersiveBackdrop(width: width)
                 VStack(alignment: .center, spacing: 14) {
                 header(width: width)
-                infoBlock.padding(.horizontal, 24).padding(.top, -42)
+                infoBlock.padding(.horizontal, 24).padding(.top, -30)
                 if let errorText {
                     Text(errorText).foregroundStyle(.red)
                         .multilineTextAlignment(.center).padding(.horizontal, 24)
@@ -1020,16 +1023,39 @@ struct SeriesDetailView: View {
         .ignoresSafeArea(edges: .top)
     }
 
-    /// 沉浸背景：图片自身用渐隐遮罩淡到页面底色，无图片下沿硬边、无色带。
-    /// 本地渲染验证：逐行像素最大跳变 2。图高 1.30 倍宽，标题行（约 0.98 倍宽）
-    /// 处图片已淡到约两成，简介区（1.30 倍宽以下）纯底色。
+    /// 背景清晰图的实际显示高度：按图片真实宽高比算，容器随内容收紧。
+    /// 横版图（16:9 约 0.56 倍宽）不再撑出 1.30 倍宽的模糊空区；
+    /// 竖版海报封顶 1.02 倍宽、按高 fit，两侧由模糊层填充，人脸完整。
+    /// 图片还没加载到时按横版 0.62 倍宽占位，加载完动画收紧/展开。
+    private func backdropImageHeight(width: CGFloat) -> CGFloat {
+        let img = backdropImage ?? posterImage
+            ?? ImageDiskCache.memoryImage(meta.posterURL ?? item.posterURL)
+        guard let img, img.size.height > 0 else { return width * 0.62 }
+        let aspect = img.size.width / img.size.height
+        return min(max(width / aspect, width * 0.44), width * 1.02)
+    }
+
+    /// 沉浸背景：清晰图铺满到顶，图下沿起渐变淡出到页面底色，
+    /// 剧名/副标题/年份压在这段渐变上（header 高度与之对齐），
+    /// 图与标题之间不留模糊空区、无断层。
     private func immersiveBackdrop(width: CGFloat) -> some View {
-        let height = width * 1.30
+        let imageHeight = backdropImageHeight(width: width)
+        // 渐变区：标题三行压在这里，底部完全淡到页面底色
+        let height = imageHeight + 96
+        let imageBottom = imageHeight / height
         let fadeMask = LinearGradient(stops: [
             .init(color: .white, location: 0),
-            .init(color: .white, location: 0.45),
-            .init(color: .white.opacity(0.55), location: 0.72),
+            .init(color: .white, location: max(imageBottom - 0.22, 0)),
+            .init(color: .white.opacity(0.5), location: min(imageBottom + 0.12, 1)),
             .init(color: .clear, location: 1.0),
+        ], startPoint: .top, endPoint: .bottom)
+        // 渐变区再叠一层向底色过渡，保证标题文字可读（深/浅色都成立）
+        let scrim = LinearGradient(stops: [
+            .init(color: .clear, location: 0),
+            .init(color: .clear, location: max(imageBottom - 0.30, 0)),
+            .init(color: Color(.systemBackground).opacity(0.55),
+                  location: min(imageBottom + 0.10, 1)),
+            .init(color: Color(.systemBackground), location: 1.0),
         ], startPoint: .top, endPoint: .bottom)
         return ZStack(alignment: .top) {
             CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
@@ -1040,12 +1066,12 @@ struct SeriesDetailView: View {
             .clipped()
             .overlay(Color.black.opacity(0.25))
             .mask(fadeMask)
-            // 清晰层完整显示不裁切：横版 backdrop 按宽 fit、竖版海报按高 fit，
-            // 两侧/上下空缺由底层模糊海报填充，人脸不被裁掉一半
+            // 清晰层完整显示不裁切，只占图片自身高度：横版按宽 fit 铺满，
+            // 竖版按高 fit、两侧空缺由底层模糊海报填充，人脸不被裁掉一半
             if let backdropImage {
                 Image(uiImage: backdropImage)
                     .resizable().scaledToFit()
-                    .frame(width: width, height: height, alignment: .top)
+                    .frame(width: width, height: imageHeight, alignment: .top)
                     .clipped()
                     .mask(fadeMask)
                     .transition(.opacity)
@@ -1053,17 +1079,20 @@ struct SeriesDetailView: View {
                 CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
                     image.resizable().scaledToFit()
                 } placeholder: { Color.clear }
-                .frame(width: width, height: height, alignment: .top)
+                .frame(width: width, height: imageHeight, alignment: .top)
                 .clipped()
                 .mask(fadeMask)
             }
+            scrim.frame(width: width, height: height)
         }
         .frame(width: width, height: height)
+        .animation(.easeInOut(duration: 0.35), value: imageHeight)
     }
 
-    /// 头图占位：只留高度与玻璃按钮，图与渐变在 immersiveBackdrop 背景层。
+    /// 头图占位：高度与背景清晰图对齐（略收 6pt），标题随即压进
+    /// 图下沿渐变区；玻璃按钮浮在图上。
     private func header(width: CGFloat) -> some View {
-        let height = width * 1.02
+        let height = backdropImageHeight(width: width) - 6
         return ZStack(alignment: .top) {
             Color.clear.frame(width: width, height: height)
             HStack {
@@ -1425,6 +1454,14 @@ struct SeriesDetailView: View {
             meta.year = item.year
             meta.episodeCount = item.episodeCount
         }
+        // 海报预加载拿真实宽高比，背景容器按比例收紧不留模糊空区
+        if let poster = meta.posterURL ?? item.posterURL {
+            Task {
+                if let image = await ImageDiskCache.image(for: poster) {
+                    withAnimation(.easeInOut(duration: 0.35)) { posterImage = image }
+                }
+            }
+        }
         // TMDB 背景与详情接口并行，不串行等待
         let tmdbTask = Task { await enrichFromTMDB(tmdbId: tmdbId) }
         do {
@@ -1432,6 +1469,13 @@ struct SeriesDetailView: View {
             let backdrop = meta.backdropURL
             meta = detail.meta
             if meta.backdropURL == nil { meta.backdropURL = backdrop }
+            if let poster = meta.posterURL, poster != item.posterURL {
+                Task {
+                    if let image = await ImageDiskCache.image(for: poster) {
+                        withAnimation(.easeInOut(duration: 0.35)) { posterImage = image }
+                    }
+                }
+            }
             episodes = detail.episodes
             debugKeys = detail.debugKeys
             loading = false
