@@ -233,6 +233,7 @@ struct CatalogView: View {
 struct SeriesDetailView: View {
     let item: SeriesItem
     @State private var episodes: [EpisodeEntry] = []
+    @State private var debugKeys = ""
     @State private var loading = true
     @State private var errorText: String?
     @State private var preparingId: Int?
@@ -252,8 +253,16 @@ struct SeriesDetailView: View {
             if loading {
                 HStack { Spacer(); ProgressView(); Spacer() }
             } else if episodes.isEmpty {
-                Text("这部剧暂时没有可取用的集")
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("这部剧暂时没有可取用的集")
+                        .foregroundStyle(.secondary)
+                    if !debugKeys.isEmpty {
+                        Text("调试：详情返回结构 \(debugKeys)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
             }
             ForEach(episodes) { ep in
                 Button {
@@ -317,6 +326,7 @@ struct SeriesDetailView: View {
         do {
             let detail = try await CasPool.shared.seriesDetail(tmdbId: tmdbId)
             episodes = detail.episodes
+            debugKeys = detail.debugKeys
         } catch {
             errorText = error.localizedDescription
         }
