@@ -342,8 +342,13 @@ struct SeriesDetailView: View {
                 errorText = "请先到「设置」填写天翼账号密码（只存手机本地）"
                 return
             }
-            let cas = try await CasPool.shared.issueCas(entryId: ep.id)
-            let url = try await Cloud189.shared.restoreAndPlayURL(cas)
+            let cas: CasFile
+            do { cas = try await CasPool.shared.issueCas(entryId: ep.id) }
+            catch { throw StageError(stage: "取CAS", underlying: error) }
+            let url: URL
+            do { url = try await Cloud189.shared.restoreAndPlayURL(cas) }
+            catch let e as StageError { throw e }
+            catch { throw StageError(stage: "天翼秒传还原", underlying: error) }
             playTarget = PlayTarget(url: url, title: cas.name)
         } catch {
             errorText = error.localizedDescription
