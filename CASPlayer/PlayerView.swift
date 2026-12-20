@@ -12,7 +12,11 @@ struct PlayerView: UIViewControllerRepresentable {
         return vc
     }
 
-    func updateUIViewController(_ uiViewController: VLCPlayerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: VLCPlayerViewController, context: Context) {
+        if uiViewController.mediaURL != url {
+            uiViewController.load(url: url, title: title)
+        }
+    }
 }
 
 final class VLCPlayerViewController: UIViewController, VLCMediaPlayerDelegate {
@@ -65,20 +69,30 @@ final class VLCPlayerViewController: UIViewController, VLCMediaPlayerDelegate {
 
         player.drawable = videoView
         player.delegate = self
-        if let mediaURL {
-            let media = VLCMedia(url: mediaURL)
-            media.addOptions([
-                "network-caching": 3000,
-                "http-user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
-            ])
-            player.media = media
-            player.play()
-        }
+        if let mediaURL { load(url: mediaURL, title: mediaTitle) }
     }
+
+    func load(url: URL, title: String) {
+        mediaURL = url
+        mediaTitle = title
+        self.title = title
+        player.stop()
+        let media = VLCMedia(url: url)
+        media.addOptions([
+            "network-caching": 3000,
+            "http-user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+        ])
+        player.media = media
+        player.play()
+        playButton.setTitle("暂停", for: .normal)
+    }
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .allButUpsideDown }
+    override var shouldAutorotate: Bool { true }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if isMovingFromParent {
+        if isMovingFromParent || parent == nil {
             player.stop()
         }
     }
