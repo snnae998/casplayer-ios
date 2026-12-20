@@ -1115,6 +1115,7 @@ struct SeriesDetailView: View {
             startTime = (record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0
             playURL = restored.url
             playingFile = restored
+            if let notice = restored.notice { errorText = notice }
             // 播放器顶部标题显示剧名+集号，不用 cas.name（池子给的是 UUID 文件名）
             let seriesTitle = meta.title.isEmpty ? item.title : meta.title
             playTitle = "\(seriesTitle) · \(episodeShort(ep))"
