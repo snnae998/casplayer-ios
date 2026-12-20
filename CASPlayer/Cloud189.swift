@@ -220,28 +220,33 @@ actor Cloud189 {
     /// cloud.189.cn/api/open/file/createFolder.action（登录 Cookie 鉴权、表单参数
     /// parentFolderId/folderName/relativePath），不是 api.cloud.189.cn 签名接口；
     /// 签名接口没有这个方法，硬套签名必然对不上。故先走网页端，签名路只作兜底。
-    private func ensureCasPlayerFolder() async throws -> String {
+    private func ensureCasPlayerFolder() async throws -> (id: String, notice: String?) {
         try await ensureLogin()
         let name = Self.restoreFolderName
         let (folders, _) = try await listFolder("-11")
-        if let id = folders[name] { return id }
+        if let id = folders[name] { return (id, nil) }
 
         var lastDetail = ""
+        // 预热网页端会话：登录只走了 api 域，cloud.189.cn 的 cookieUserSession
+        // 要访问一次网页端才会种下；再手动拼 Cookie 头双保险。
+        _ = try? await httpText("GET", URL(string: "https://cloud.189.cn/web/main/")!)
+        _ = try? await httpText("GET", URL(string: "https://cloud.189.cn/api/portal/getUserInfoForPortal.action")!)
         // 网页端接口（安卓同款）：Cookie 鉴权，POST 表单
         do {
             let text = try await httpText(
                 "POST", URL(string: "https://cloud.189.cn/api/open/file/createFolder.action")!,
                 form: ["parentFolderId": "-11", "folderName": name, "relativePath": ""],
                 headers: ["Referer": "https://cloud.189.cn/web/main/",
-                          "Accept": "application/json;charset=UTF-8"])
+                          "Accept": "application/json;charset=UTF-8",
+                          "Cookie": Self.cookieHeader(for: "https://cloud.189.cn/")])
             if let r = try? jsonDict(text) {
-                if let id = Self.folderId(from: r) { return id }
+                if let id = Self.folderId(from: r) { return (id, nil) }
                 lastDetail = Self.serverDetail(r)
             } else {
                 lastDetail = String(text.prefix(120))
             }
             let (again, _) = try await listFolder("-11")
-            if let id = again[name] { return id }
+            if let id = again[name] { return (id, nil) }
         } catch {
             lastDetail = error.localizedDescription
         }
@@ -249,14 +254,15 @@ actor Cloud189 {
         do {
             let r = try await signedRequest("POST", "https://api.cloud.189.cn/createFolder.action",
                                             params: ["parentFolderId": "-11", "folderName": name, "relativePath": ""])
-            if let id = Self.folderId(from: r) { return id }
+            if let id = Self.folderId(from: r) { return (id, nil) }
             if lastDetail.isEmpty { lastDetail = Self.serverDetail(r) }
             let (again, _) = try await listFolder("-11")
-            if let id = again[name] { return id }
+            if let id = again[name] { return (id, nil) }
         } catch {
             if lastDetail.isEmpty { lastDetail = error.localizedDescription }
         }
-        throw Cloud189Error.message("天翼还原文件夹「\(name)」创建失败\(lastDetail.isEmpty ? "" : "：\(lastDetail)")，请稍后重试播放。")
+        // 建不了不阻断播放：落根目录先播，明确提示用户（能播优先）。
+        return ("-11", "提示：还原文件夹「\(name)」创建失败\(lastDetail.isEmpty ? "" : "（\(lastDetail)）")，本集先落个人云根目录播放，不影响观看。")
     }
 
     private static func folderId(from r: [String: Any]) -> String? {
@@ -284,6 +290,13 @@ actor Cloud189 {
         let url: URL
         let fileId: String
         let fileName: String
+        var notice: String? = nil
+    }
+
+    private static func cookieHeader(for urlString: String) -> String {
+        guard let url = URL(string: urlString),
+              let cookies = HTTPCookieStorage.shared.cookies(for: url) else { return "" }
+        return cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
 
     /// 播完清理：把还原文件移入天翼回收站（createBatchTask DELETE）。
@@ -296,11 +309,11 @@ actor Cloud189 {
     /// 秒传还原 CAS 并返回播放直链。池子没命中明确报错，不假装成功。
     func restoreAndPlayURL(_ cas: CasFile) async throws -> RestoredFile {
         do { try await ensureLogin() } catch { throw StageError(stage: "天翼登录", underlying: error) }
-        let folderId = try await ensureCasPlayerFolder()
+        let (folderId, folderNotice) = try await ensureCasPlayerFolder()
         let (_, existing) = try await listFolder(folderId)
         if let hit = existing[cas.name], hit.size == cas.size {
             return RestoredFile(url: try await downloadURL(fileId: hit.id),
-                                fileId: hit.id, fileName: cas.name)
+                                fileId: hit.id, fileName: cas.name, notice: folderNotice)
         }
 
         let escapedName = cas.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? cas.name
@@ -329,7 +342,7 @@ actor Cloud189 {
             let (_, files) = try await listFolder(folderId)
             if let hit = files[cas.name], hit.size == cas.size {
                 return RestoredFile(url: try await downloadURL(fileId: hit.id),
-                                    fileId: hit.id, fileName: cas.name)
+                                    fileId: hit.id, fileName: cas.name, notice: folderNotice)
             }
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
