@@ -4,10 +4,12 @@ import SwiftUI
 final class AppState: ObservableObject {
     @Published var authorized = false
     @Published var hasCloud189 = false
+    @Published var accountName: String?
 
     func refresh() async {
         authorized = await CasPool.shared.isAuthorized
         hasCloud189 = await Cloud189.shared.hasCredentials
+        accountName = authorized ? await CasPool.shared.accountName() : nil
     }
 }
 
@@ -17,11 +19,7 @@ struct ContentView: View {
     var body: some View {
         TabView {
             NavigationStack {
-                if state.authorized {
-                    CatalogView()
-                } else {
-                    AuthView(state: state)
-                }
+                CatalogView(state: state)
             }
             .tabItem { Label("首页", systemImage: "house.fill") }
 
@@ -31,11 +29,7 @@ struct ContentView: View {
             .tabItem { Label("收藏", systemImage: "heart.fill") }
 
             NavigationStack {
-                if state.authorized {
-                    SearchView()
-                } else {
-                    AuthView(state: state)
-                }
+                SearchView(state: state)
             }
             .tabItem { Label("搜索", systemImage: "magnifyingglass") }
 
@@ -156,6 +150,7 @@ struct FavoritesView: View {
 
 /// 独立搜索页：大标题 + 搜索框，输入防抖即搜；未输入时显示推荐观看（catalog 首页）。
 struct SearchView: View {
+    @ObservedObject var state: AppState
     @State private var keyword = ""
     @State private var results: [SeriesItem] = []
     @State private var recommended: [SeriesItem] = []
@@ -171,6 +166,9 @@ struct SearchView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if !state.authorized {
+                    LoginPromptCard(state: state)
+                }
                 searchField
                 if let errorText {
                     Text(errorText).foregroundStyle(.red)
@@ -206,8 +204,8 @@ struct SearchView: View {
         }
         .navigationTitle("搜索")
         .navigationDestination(for: SeriesItem.self) { SeriesDetailView(item: $0) }
-        .task {
-            if recommended.isEmpty {
+        .task(id: state.authorized) {
+            if state.authorized && recommended.isEmpty {
                 recommended = (try? await CasPool.shared.catalog(page: 1).items) ?? []
             }
         }
@@ -317,6 +315,39 @@ struct FlowChips: View {
     }
 }
 
+/// 未授权时的友好引导卡：不全屏拦截，点按走设备码授权。
+struct LoginPromptCard: View {
+    @ObservedObject var state: AppState
+    @State private var showAuth = false
+
+    var body: some View {
+        Button { showAuth = true } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "play.tv.fill")
+                    .font(.title)
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .background(Color.blue, in: RoundedRectangle(cornerRadius: 14))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("登录片池").font(.headline).foregroundStyle(.primary)
+                    Text("授权后浏览海报墙、搜索剧集，取用免配额")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            }
+            .padding(16)
+            .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $showAuth) {
+            NavigationStack { AuthView(state: state) }
+        }
+        .onChange(of: state.authorized) { ok in if ok { showAuth = false } }
+    }
+}
+
 // MARK: 设备码授权
 
 struct AuthView: View {
@@ -394,6 +425,7 @@ struct AuthView: View {
 // MARK: 海报墙
 
 struct CatalogView: View {
+    @ObservedObject var state: AppState
     @State private var items: [SeriesItem] = []
     @State private var page = 1
     @State private var hasMore = true
@@ -406,6 +438,10 @@ struct CatalogView: View {
 
     var body: some View {
         ScrollView {
+            if !state.authorized {
+                LoginPromptCard(state: state)
+                    .padding([.horizontal, .top])
+            }
             if let errorText {
                 Text(errorText)
                     .foregroundStyle(.red)
@@ -462,13 +498,13 @@ struct CatalogView: View {
             searching = false
             await loadNext()
         }
-        .task {
-            if items.isEmpty { await loadNext() }
+        .task(id: state.authorized) {
+            if state.authorized && items.isEmpty { await loadNext() }
         }
     }
 
     private func loadNext() async {
-        guard !loading, hasMore else { return }
+        guard state.authorized, !loading, hasMore else { return }
         loading = true
         defer { loading = false }
         do {
@@ -541,12 +577,14 @@ struct SeriesDetailView: View {
             let landscape = geo.size.width > geo.size.height
             VStack(spacing: 0) {
                 if let playURL {
-                    PlayerView(url: playURL, title: playTitle, startTime: startTime) { current, total in
-                        if let playingId {
-                            ProgressStore.save(seriesKey: seriesKey, entryId: playingId,
-                                               current: current, total: total)
-                        }
-                    }
+                    PlayerView(url: playURL, title: playTitle, startTime: startTime,
+                               onProgress: { current, total in
+                                   if let playingId {
+                                       ProgressStore.save(seriesKey: seriesKey, entryId: playingId,
+                                                          current: current, total: total)
+                                   }
+                               },
+                               onEnded: { playNextIfEnabled() })
                     .frame(width: geo.size.width,
                            height: landscape ? geo.size.height : geo.size.width * 9 / 16)
                     .background(Color.black)
@@ -888,7 +926,7 @@ struct SeriesDetailView: View {
                     RoundedRectangle(cornerRadius: 10)
                         .stroke(isCurrent ? Color.blue : Color.clear, lineWidth: 2.5)
                 )
-                Text(episodeShort(ep))
+                Text(ep.episodeTitle.map { "\(ep.episode ?? 0). \($0)" } ?? episodeShort(ep))
                     .font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
                 if let overview = ep.overview {
                     Text(overview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -939,10 +977,41 @@ struct SeriesDetailView: View {
             meta = detail.meta
             episodes = detail.episodes
             debugKeys = detail.debugKeys
+            await enrichFromTMDB(tmdbId: tmdbId)
         } catch {
             errorText = error.localizedDescription
         }
         loading = false
+    }
+
+    /// 填了 TMDB Key 才请求：补 backdrop（池子不给）与集剧照/集标题/集简介。
+    private func enrichFromTMDB(tmdbId: Int) async {
+        guard TMDB.apiKey != nil else { return }
+        let seasons = episodes.compactMap(\.season)
+        guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: seasons) else { return }
+        if meta.backdropURL == nil { meta.backdropURL = extra.backdropURL }
+        episodes = episodes.map { ep in
+            var ep = ep
+            if let season = ep.season, let episode = ep.episode,
+               let info = extra.episodes["\(season)-\(episode)"] {
+                if ep.stillURL == nil { ep.stillURL = info.stillURL }
+                if ep.episodeTitle == nil { ep.episodeTitle = info.title }
+                if ep.overview == nil { ep.overview = info.overview }
+            }
+            return ep
+        }
+    }
+
+    /// 播完自动下一集（设置页开关，默认开）：同来源序号优先。
+    private func playNextIfEnabled() {
+        let enabled = UserDefaults.standard.object(forKey: "auto_next") as? Bool ?? true
+        guard enabled, let playingId,
+              let idx = episodeGroups.firstIndex(where: { $0.contains { $0.id == playingId } }),
+              idx + 1 < episodeGroups.count else { return }
+        let sourceIdx = episodeGroups[idx].firstIndex { $0.id == playingId } ?? 0
+        let nextGroup = episodeGroups[idx + 1]
+        let next = nextGroup[min(sourceIdx, nextGroup.count - 1)]
+        Task { await play(next) }
     }
 
     private func play(_ ep: EpisodeEntry) async {
@@ -1032,71 +1101,130 @@ struct SettingsView: View {
     @ObservedObject var state: AppState
     @State private var user = ""
     @State private var password = ""
+    @State private var tmdbKey = ""
+    @State private var hasTMDBKey = false
     @State private var message: String?
+    @State private var showAuth = false
+    @AppStorage("auto_next") private var autoNext = true
+    @AppStorage("subtitle_default") private var subtitleDefault = true
 
     var body: some View {
         Form {
-            Section("天翼云盘账号") {
-                TextField("手机号/账号", text: $user)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.asciiCapable)
-                SecureField("密码", text: $password)
-                Button("保存到本机") {
-                    Task {
-                        await Cloud189.shared.saveCredentials(user: user.trimmingCharacters(in: .whitespaces), password: password)
-                        password = ""
-                        message = "已保存，只存在这台手机的 Keychain 里，不上传任何服务器"
-                        await state.refresh()
-                    }
-                }
-                .disabled(user.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
-                if state.hasCloud189 {
-                    Label("已保存天翼账号", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Button("清除天翼账号", role: .destructive) {
-                        Task {
-                            await Cloud189.shared.clearCredentials()
-                            message = "已清除"
-                            await state.refresh()
-                        }
-                    }
-                }
-                Text("播放时用这个账号秒传还原到个人云 CASPlayer 文件夹，再取直链播放。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("片池授权") {
+            Section {
                 if state.authorized {
-                    Label("已授权（免配额取用）", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Button("解除本机授权", role: .destructive) {
+                    LabeledContent("授权状态") {
+                        Label("已授权 · 免配额", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    }
+                    if let name = state.accountName {
+                        LabeledContent("账号", value: name)
+                    }
+                    Button("重新授权") { showAuth = true }
+                    Button("退出登录", role: .destructive) {
                         Task {
                             await CasPool.shared.logout()
                             await state.refresh()
                         }
                     }
                 } else {
-                    Text("尚未授权，去「片池」页完成设备码授权")
-                        .foregroundStyle(.secondary)
+                    LabeledContent("授权状态", value: "未登录")
+                    Button("登录片池") { showAuth = true }
                 }
+            } header: {
+                Text("片池账号")
+            } footer: {
+                Text("设备码授权，取用不扣每小时额度；可在片池网页「账号 → 授权应用」随时解除。")
+            }
+
+            Section {
+                if state.hasCloud189 {
+                    LabeledContent("账号", value: user.isEmpty ? "已保存" : user)
+                    LabeledContent("密码", value: "••••••••")
+                } else {
+                    LabeledContent("状态", value: "未保存")
+                }
+                TextField(state.hasCloud189 ? "更换账号（手机号/账号）" : "手机号/账号", text: $user)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.asciiCapable)
+                SecureField(state.hasCloud189 ? "更换密码" : "密码", text: $password)
+                Button(state.hasCloud189 ? "更新保存" : "保存到本机") {
+                    Task {
+                        await Cloud189.shared.saveCredentials(
+                            user: user.trimmingCharacters(in: .whitespaces), password: password)
+                        password = ""
+                        message = "天翼账号已保存，只存在这台手机的 Keychain 里"
+                        await state.refresh()
+                    }
+                }
+                .disabled(user.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+                if state.hasCloud189 {
+                    Button("清除天翼账号", role: .destructive) {
+                        Task {
+                            await Cloud189.shared.clearCredentials()
+                            user = ""
+                            message = "天翼账号已清除"
+                            await state.refresh()
+                        }
+                    }
+                }
+            } header: {
+                Text("天翼账号")
+            } footer: {
+                Text("播放时用这个账号秒传还原到个人云 CASPlayer 文件夹，再取直链播放。只存手机本地，不上传任何服务器。")
+            }
+
+            Section {
+                LabeledContent("API Key", value: hasTMDBKey ? "已保存" : "未填写")
+                SecureField(hasTMDBKey ? "更换 TMDB API Key" : "TMDB API Key", text: $tmdbKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button(hasTMDBKey ? "更新保存" : "保存到本机") {
+                    TMDB.saveKey(tmdbKey)
+                    tmdbKey = ""
+                    hasTMDBKey = TMDB.apiKey != nil
+                    message = "TMDB Key 已保存，只存在这台手机的 Keychain 里"
+                }
+                .disabled(tmdbKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                if hasTMDBKey {
+                    Button("清除 TMDB Key", role: .destructive) {
+                        TMDB.clearKey()
+                        hasTMDBKey = false
+                        message = "TMDB Key 已清除，详情页恢复海报模糊底"
+                    }
+                }
+            } header: {
+                Text("TMDB")
+            } footer: {
+                Text("片池不提供背景图与集剧照。填入你自己的 TMDB API Key（v3 Key 或 v4 读取令牌）后，详情页顶部显示 TMDB 背景图，集卡片显示剧照与集标题；不填保持现状。")
+            }
+
+            Section("播放") {
+                Toggle("自动播放下一集", isOn: $autoNext)
+                Toggle("字幕默认开启", isOn: $subtitleDefault)
+            }
+
+            Section("关于") {
+                LabeledContent("应用", value: "CASPlayer")
+                LabeledContent("版本",
+                               value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+                Text("片池浏览/取 CAS 免配额；视频靠天翼秒传还原后直链播放，还原文件留在你的个人云 CASPlayer 文件夹，可自行清理。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
 
             if let message {
                 Section { Text(message).font(.footnote) }
             }
-
-            Section("关于") {
-                LabeledContent("应用", value: "CASPlayer \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
-                Text("片池浏览/取 CAS 免配额；视频靠天翼秒传还原后直链播放，还原文件留在你的个人云 CASPlayer 文件夹，可自行清理。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
         }
         .navigationTitle("设置")
+        .sheet(isPresented: $showAuth) {
+            NavigationStack { AuthView(state: state) }
+        }
+        .onChange(of: state.authorized) { ok in if ok { showAuth = false } }
         .task {
             user = Keychain.get("cloud189_user") ?? ""
+            hasTMDBKey = TMDB.apiKey != nil
             await state.refresh()
         }
     }
