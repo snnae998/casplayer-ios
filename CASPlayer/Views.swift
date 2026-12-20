@@ -624,7 +624,7 @@ struct SeriesDetailView: View {
                         playerSourceChoices = []
                         withAnimation(.easeInOut(duration: 0.2)) { showEpisodeList.toggle() }
                     }
-                    glassButton("xmark") { showPlayer = false }
+                    glassButton("xmark") { closePlayer() }
                 }
                 .padding(.trailing, 20).padding(.top, 16)
                 if showEpisodeList {
@@ -660,6 +660,7 @@ struct SeriesDetailView: View {
         }
         .task { retryPendingDeletes(); await load() }
         .onDisappear { cleanupPlayingFileIfEnabled() }
+        .onAppear { if !showPlayer { Orientation.portrait() } }
         .modifier(HideTabBar())
         .confirmationDialog("选择来源", isPresented: $showSourcePicker, titleVisibility: .visible) {
             ForEach(sourceChoices) { ep in
@@ -669,6 +670,12 @@ struct SeriesDetailView: View {
             }
             Button("取消", role: .cancel) {}
         }
+    }
+
+    /// 退出播放器先锁回竖屏再关闭，详情页不跟随横屏、立刻回竖。
+    private func closePlayer() {
+        Orientation.portrait()
+        showPlayer = false
     }
 
     /// 播放器内选集：右侧抽屉列全部集，点集直接跳集不用退出；
@@ -1324,7 +1331,7 @@ struct SeriesDetailView: View {
     private func playNextIfEnabled() {
         cleanupPlayingFileIfEnabled()
         let enabled = UserDefaults.standard.object(forKey: "auto_next") as? Bool ?? true
-        guard enabled, let next = adjacentEpisode(offset: 1) else { showPlayer = false; return }
+        guard enabled, let next = adjacentEpisode(offset: 1) else { closePlayer(); return }
         Task { await play(next) }
     }
 
