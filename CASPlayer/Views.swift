@@ -558,6 +558,10 @@ struct SeriesDetailView: View {
     @State private var sourceChoices: [EpisodeEntry] = []
     @State private var showSourcePicker = false
     @State private var progressTick = 0
+    /// 详情页当前选中的季（nil = 跟随上次播放集所在季/第一季）。
+    @State private var selectedSeason: Int?
+    /// 整季列表页点集后先退回详情，再由详情 onAppear 触发播放/选来源。
+    @State private var pendingPlayGroup: [EpisodeEntry]?
     @State private var isFavorite = false
     @State private var watchedIds: Set<Int> = []
     /// TMDB 背景图预加载完成才赋值，淡入覆盖模糊海报底，避免先卡后图跳变。
@@ -694,7 +698,14 @@ struct SeriesDetailView: View {
         }
         .task { retryPendingDeletes(); await load() }
         .onDisappear { cleanupPlayingFileIfEnabled() }
-        .onAppear { if !showPlayer { Orientation.portrait() }; progressTick += 1 }
+        .onAppear {
+            if !showPlayer { Orientation.portrait() }
+            progressTick += 1
+            if let group = pendingPlayGroup {
+                pendingPlayGroup = nil
+                chooseSource(group)
+            }
+        }
         .modifier(HideTabBar())
         .confirmationDialog("选择来源", isPresented: $showSourcePicker, titleVisibility: .visible) {
             ForEach(sourceChoices) { ep in
@@ -1145,32 +1156,76 @@ struct SeriesDetailView: View {
         return nil
     }
 
+    /// 全部季号（升序）。
+    private var seasonNumbers: [Int] {
+        Array(Set(episodeGroups.map { $0.first?.season ?? 1 })).sorted()
+    }
+
+    /// 当前显示的季：手动选过用手动的，否则上次播放集所在季，再否则第一季。
+    private var effectiveSeason: Int {
+        if let selectedSeason, seasonNumbers.contains(selectedSeason) { return selectedSeason }
+        if let s = continueTarget?.season, seasonNumbers.contains(s) { return s }
+        return seasonNumbers.first ?? 1
+    }
+
     private var episodeSections: some View {
-        let seasons = Dictionary(grouping: episodeGroups) { $0.first?.season ?? 1 }
-        return VStack(alignment: .leading, spacing: 18) {
-            ForEach(seasons.keys.sorted(), id: \.self) { season in
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("第 \(season) 季 ⌄").font(.title3.weight(.medium)).foregroundStyle(Color.blue)
-                        Spacer()
-                        Text("更多").font(.subheadline).foregroundStyle(Color.blue)
+        let season = effectiveSeason
+        let groups = episodeGroups.filter { ($0.first?.season ?? 1) == season }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Menu {
+                    Picker("选择季", selection: Binding(
+                        get: { effectiveSeason },
+                        set: { selectedSeason = $0 }
+                    )) {
+                        ForEach(seasonNumbers, id: \.self) { s in
+                            Text("第 \(s) 季").tag(s)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("第 \(season) 季").font(.title3.weight(.medium))
+                        Image(systemName: "chevron.down")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(Color.blue)
+                    .contentShape(Rectangle())
+                    .padding(.vertical, 4)
+                }
+                Spacer()
+                NavigationLink {
+                    SeasonEpisodeListView(
+                        season: season,
+                        groups: groups,
+                        highlightGroupId: scrollTargetGroupId,
+                        playingId: playingId,
+                        preparingId: preparingId,
+                        watchedIds: watchedIds,
+                        fallbackStillURL: meta.backdropURL ?? meta.posterURL ?? item.posterURL,
+                        onSelect: { group in pendingPlayGroup = group }
+                    )
+                } label: {
+                    Text("更多").font(.subheadline).foregroundStyle(Color.blue)
+                        .contentShape(Rectangle())
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(groups, id: \.first!.id) { group in
+                            episodeCard(group)
+                                .id(group.first!.id)
+                        }
                     }
                     .padding(.horizontal, 16)
-                    ScrollViewReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 14) {
-                                ForEach(seasons[season] ?? [], id: \.first!.id) { group in
-                                    episodeCard(group)
-                                        .id(group.first!.id)
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                        }
-                        .onAppear { scrollToCurrent(proxy, season: season, groups: seasons[season] ?? []) }
-                        .onChange(of: scrollTargetGroupId) { _ in
-                            scrollToCurrent(proxy, season: season, groups: seasons[season] ?? [])
-                        }
-                    }
+                }
+                .id(season)
+                .onAppear { scrollToCurrent(proxy, season: season, groups: groups) }
+                .onChange(of: scrollTargetGroupId) { _ in
+                    scrollToCurrent(proxy, season: season, groups: groups)
                 }
             }
         }
@@ -1989,6 +2044,146 @@ struct TMDBKeyEditView: View {
         }
         .navigationTitle("TMDB API Key")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 整季列表页（详情「更多」进入）：一集一行，左剧照，右集名/简介/时长日期；
+/// 当前/上次集高亮并自动滚动到该集，点集退回详情播放。
+struct SeasonEpisodeListView: View {
+    let season: Int
+    let groups: [[EpisodeEntry]]
+    let highlightGroupId: Int?
+    let playingId: Int?
+    let preparingId: Int?
+    let watchedIds: Set<Int>
+    let fallbackStillURL: URL?
+    let onSelect: ([EpisodeEntry]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(groups, id: \.first!.id) { group in
+                        episodeRow(group)
+                            .id(group.first!.id)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .onAppear { scrollToHighlight(proxy) }
+            .onChange(of: highlightGroupId) { _ in scrollToHighlight(proxy) }
+        }
+        .background(Color(.systemBackground))
+        .navigationTitle("第 \(season) 季")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(false)
+        .modifier(HideTabBar())
+    }
+
+    private func scrollToHighlight(_ proxy: ScrollViewProxy) {
+        guard let highlightGroupId,
+              groups.contains(where: { $0.first?.id == highlightGroupId }) else { return }
+        for delay in [0.15, 0.5, 1.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    proxy.scrollTo(highlightGroupId, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func episodeRow(_ group: [EpisodeEntry]) -> some View {
+        let ep = group[0]
+        let isHighlight = group.first?.id == highlightGroupId
+        let isPlaying = group.contains { $0.id == playingId }
+        return Button {
+            onSelect(group)
+            dismiss()
+        } label: {
+            HStack(alignment: .top, spacing: 14) {
+                ZStack(alignment: .bottomLeading) {
+                    AsyncImage(url: ep.stillURL ?? fallbackStillURL) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        ZStack {
+                            Color.secondary.opacity(0.2)
+                            Image(systemName: "play.rectangle").foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(width: 150, height: 84)
+                    .clipped()
+                    if isPlaying {
+                        Image(systemName: "speaker.wave.2.fill")
+                            .foregroundStyle(.white).padding(6)
+                    } else if group.contains(where: { $0.id == preparingId }) {
+                        ProgressView().padding(6)
+                    }
+                    if group.contains(where: { watchedIds.contains($0.id) }) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.white, Color.blue)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                            .padding(6)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(isHighlight ? Color.blue : Color.clear, lineWidth: 2.5)
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(rowTitle(ep))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    if let overview = ep.overview, !overview.isEmpty {
+                        Text(overview)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Text(rowMeta(group))
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .background(isHighlight ? Color.blue.opacity(0.12) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(preparingId != nil)
+    }
+
+    private func rowTitle(_ ep: EpisodeEntry) -> String {
+        if let title = ep.episodeTitle, !title.isEmpty {
+            return "\(ep.episode ?? 0). \(title)"
+        }
+        if let episode = ep.episode { return "第\(episode)集" }
+        return ep.name
+    }
+
+    private func rowMeta(_ group: [EpisodeEntry]) -> String {
+        let ep = group[0]
+        var parts: [String] = []
+        if let r = ep.runtime { parts.append("\(r)分钟") }
+        if let air = ep.airDate { parts.append(formatAirDate(air)) }
+        if parts.isEmpty {
+            let label = group.map(\.label).filter { !$0.isEmpty }.joined(separator: " / ")
+            if !label.isEmpty { parts.append(label) }
+        }
+        if group.count > 1 { parts.append("\(group.count) 个来源") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func formatAirDate(_ raw: String) -> String {
+        let parts = raw.split(separator: "-")
+        guard parts.count == 3, let m = Int(parts[1]), let d = Int(parts[2]) else { return raw }
+        return "\(parts[0])年\(m)月\(d)日"
     }
 }
 
