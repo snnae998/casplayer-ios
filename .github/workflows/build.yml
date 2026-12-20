@@ -1,0 +1,49 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Install pods
+        run: pod install
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -workspace CASPlayer.xcworkspace \
+            -scheme CASPlayer \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package IPA
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "APP=$APP"
+          test -n "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry CASPlayer-unsigned.ipa Payload
+          ls -lh CASPlayer-unsigned.ipa
+          unzip -l CASPlayer-unsigned.ipa | head -20
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CASPlayer-unsigned-ipa
+          path: CASPlayer-unsigned.ipa
