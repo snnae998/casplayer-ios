@@ -618,7 +618,14 @@ struct SeriesDetailView: View {
         // 点集弹出全屏播放器并强制横屏，退出回详情竖屏；详情不再内嵌播放器
         .fullScreenCover(isPresented: $showPlayer, onDismiss: {
             Orientation.portrait()
-            cleanupPlayingFileIfEnabled()
+            // 还原文件按保留时长复用（秒传按大小扣额度），退出不立即删；
+            // 清正在播标记后触发过期清理（播放后触发，iOS无后台定时）。
+            if let file = playingFile {
+                Task {
+                    await Cloud189.shared.clearPlayingFileId(ifMatches: file.fileId)
+                    _ = await Cloud189.shared.sweepRestoreFolder()
+                }
+            }
             playURL = nil
             playerNotice = nil
             showEpisodeList = false
@@ -696,8 +703,7 @@ struct SeriesDetailView: View {
                 }
             }
         }
-        .task { retryPendingDeletes(); await load() }
-        .onDisappear { cleanupPlayingFileIfEnabled() }
+        .task { await load() }
         .onAppear {
             if !showPlayer { Orientation.portrait() }
             progressTick += 1
@@ -1393,41 +1399,9 @@ struct SeriesDetailView: View {
         }
     }
 
-    /// 看完清理还原文件（开关开时）：播完/切集/离开详情都清，不用等播完。
-    private func cleanupPlayingFileIfEnabled() {
-        guard CleanupSwitch.isOn, let file = playingFile else { return }
-        playingFile = nil
-        Task {
-            await Cloud189.shared.clearPlayingFileId(ifMatches: file.fileId)
-            do {
-                try await Cloud189.shared.deleteRestored(fileId: file.fileId, fileName: file.fileName, folderId: file.folderId)
-            } catch {
-                // 失败不静默：记待清理队列，下次进详情重试，并提示
-                PendingDeleteStore.add(file)
-                errorText = error.localizedDescription
-            }
-        }
-    }
-
-    /// 进详情时重试上次没删掉的还原文件。
-    private func retryPendingDeletes() {
-        let pending = PendingDeleteStore.all()
-        guard !pending.isEmpty else { return }
-        Task {
-            for file in pending {
-                do {
-                    try await Cloud189.shared.deleteRestored(fileId: file.fileId, fileName: file.fileName, folderId: file.folderId)
-                    PendingDeleteStore.remove(file)
-                } catch {
-                    errorText = error.localizedDescription
-                }
-            }
-        }
-    }
-
     /// 播完自动下一集（设置页开关，默认开）：同来源序号优先。
     private func playNextIfEnabled() {
-        cleanupPlayingFileIfEnabled()
+        // 切集不删上一集还原文件，按保留时长复用不重复扣额度
         let enabled = UserDefaults.standard.object(forKey: "auto_next") as? Bool ?? true
         guard enabled, let next = adjacentEpisode(offset: 1) else { closePlayer(); return }
         Task { await play(next) }
@@ -1462,9 +1436,8 @@ struct SeriesDetailView: View {
             do { restored = try await Cloud189.shared.restoreAndPlayURL(cas) }
             catch let e as StageError { throw e }
             catch { throw StageError(stage: "天翼秒传还原", underlying: error) }
-            if playingFile?.fileId != restored.fileId { cleanupPlayingFileIfEnabled() }
-            // 原方案：还原到指定文件夹后取直链播放，文件保留在盘里；
-            // 看完清理开关开时，播完/切集/离开再删。
+            // 安卓逻辑：记录日志 fileId 复用/收编/秒传，文件按保留时长留存；
+            // 播完/切集/退出都不立即删，超过保留时长没播才过期清理。
             let record = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)
             startTime = resumeAt ?? ((record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0)
             playURL = restored.url
@@ -1487,11 +1460,25 @@ struct SeriesDetailView: View {
     }
 }
 
-/// 看完清理开关：默认关。还原文件保留在指定文件夹；
-/// 用户手动打开后，播完/切集/离开详情才清理。
-enum CleanupSwitch {
-    static var isOn: Bool {
-        UserDefaults.standard.object(forKey: "cleanup_after_play") as? Bool ?? false
+/// 还原文件保留时长（照安卓 Cloud189CleanupPreference）：
+/// TEMP_RETENTION_OPTIONS=[1440,10080,21600,43200,0] 分钟，
+/// DEFAULT_TEMP_RETENTION_MINUTES=1440（1天），0=不自动清理（NO_AUTO_CLEANUP_MINUTES）。
+/// dex clinit/静态值实证，非猜测。
+enum RetentionPreference {
+    static let options = [1440, 10080, 21600, 43200, 0]
+    static var minutes: Int {
+        let v = UserDefaults.standard.object(forKey: "temp_retention_minutes") as? Int ?? 1440
+        return options.contains(v) ? v : 1440
+    }
+    static func label(_ minutes: Int) -> String {
+        switch minutes {
+        case 0: return "不自动清理"
+        case 1440: return "1天"
+        case 10080: return "7天"
+        case 21600: return "15天"
+        case 43200: return "30天"
+        default: return "\(minutes)分钟"
+        }
     }
 }
 
@@ -1596,7 +1583,7 @@ struct SettingsView: View {
     @State private var restoreFolder = "CASPlayer"
     @AppStorage("auto_next") private var autoNext = true
     @AppStorage("subtitle_default") private var subtitleDefault = true
-    @AppStorage("cleanup_after_play") private var cleanupAfterPlay = false
+    @AppStorage("temp_retention_minutes") private var retentionMinutes = 1440
     @AppStorage("tmdb_backdrop") private var tmdbBackdrop = true
     @State private var sweepStatus = ""
 
@@ -1642,7 +1629,13 @@ struct SettingsView: View {
                     divider
                     toggleRow("captions.bubble.fill", Color(red:0.05,green:0.65,blue:0.55), "字幕默认开启", $subtitleDefault)
                     divider
-                    toggleRow("trash.fill", .red, "看完清理还原文件", $cleanupAfterPlay)
+                    NavigationLink {
+                        RetentionEditView(retentionMinutes: $retentionMinutes)
+                    } label: {
+                        navRow("trash.fill", .red, "还原文件保留时长",
+                               RetentionPreference.label(retentionMinutes))
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 section("关于") {
@@ -1662,7 +1655,7 @@ struct SettingsView: View {
         .onAppear {
             Task {
                 await reload()
-                // 进设置清扫残留（开关开时），结果显示在播放设置组脚注
+                // 进设置清过期文件（保留时长非不自动清理时），结果显示在播放设置组脚注
                 let summary = await Cloud189.shared.sweepRestoreFolder()
                 if !summary.isEmpty { sweepStatus = summary }
             }
@@ -1966,6 +1959,37 @@ struct Cloud189EditView: View {
 }
 
 /// 还原文件夹填写（二级页）。
+/// 还原文件保留时长二级页：选项照安卓 TEMP_RETENTION_OPTIONS，首页不放输入框。
+struct RetentionEditView: View {
+    @Binding var retentionMinutes: Int
+    var body: some View {
+        Form {
+            Section {
+                ForEach(RetentionPreference.options, id: \.self) { minutes in
+                    Button {
+                        retentionMinutes = minutes
+                    } label: {
+                        HStack {
+                            Text(RetentionPreference.label(minutes))
+                                .foregroundColor(Color(uiColor: .label))
+                            Spacer()
+                            if retentionMinutes == minutes {
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(.blue)
+                                    .font(.body.weight(.semibold))
+                            }
+                        }
+                    }
+                }
+            } footer: {
+                Text("还原文件在保留时长内复用播放，不重复秒传、不重复扣天翼上传额度；超过保留时长没播，下次打开 App、播放前或播放后自动删除。")
+            }
+        }
+        .navigationTitle("还原文件保留时长")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct RestoreFolderEditView: View {
     @Binding var restoreFolder: String
     @Environment(\.dismiss) private var dismiss
@@ -2195,30 +2219,5 @@ struct HideTabBar: ViewModifier {
         } else {
             content
         }
-    }
-}
-
-/// 待清理队列：删除失败的还原文件记本地，下次进详情重试，不静默丢。
-enum PendingDeleteStore {
-    private static let key = "pending_deletes"
-    static func all() -> [Cloud189.RestoredFile] {
-        let raw = UserDefaults.standard.array(forKey: key) as? [[String: String]] ?? []
-        return raw.compactMap { d in
-            guard let id = d["fileId"], let name = d["fileName"] else { return nil }
-            return Cloud189.RestoredFile(url: URL(string: "about:blank")!, fileId: id,
-                                         fileName: name, folderId: d["folderId"] ?? "-11")
-        }
-    }
-    static func add(_ file: Cloud189.RestoredFile) {
-        var raw = UserDefaults.standard.array(forKey: key) as? [[String: String]] ?? []
-        if !raw.contains(where: { $0["fileId"] == file.fileId }) {
-            raw.append(["fileId": file.fileId, "fileName": file.fileName, "folderId": file.folderId])
-            UserDefaults.standard.set(raw, forKey: key)
-        }
-    }
-    static func remove(_ file: Cloud189.RestoredFile) {
-        var raw = UserDefaults.standard.array(forKey: key) as? [[String: String]] ?? []
-        raw.removeAll { $0["fileId"] == file.fileId }
-        UserDefaults.standard.set(raw, forKey: key)
     }
 }

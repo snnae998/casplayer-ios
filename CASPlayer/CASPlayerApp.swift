@@ -37,7 +37,7 @@ struct CASPlayerApp: App {
         // 图片/接口缓存：海报、背景图、剧照二次打开直接命中
         URLCache.shared = URLCache(memoryCapacity: 50 * 1024 * 1024,
                                    diskCapacity: 200 * 1024 * 1024)
-        // 启动清扫还原文件夹残留（清理开关开时），防盘爆
+        // 启动清超过保留时长的过期还原文件（iOS无后台定时，打开时触发）
         Task { _ = await Cloud189.shared.sweepRestoreFolder() }
     }
     var body: some Scene {
