@@ -553,6 +553,7 @@ struct SeriesDetailView: View {
     @State private var playURL: URL?
     @State private var playTitle = ""
     @State private var playingId: Int?
+    @State private var playingFile: Cloud189.RestoredFile?
     @State private var startTime: TimeInterval = 0
     @State private var sourceChoices: [EpisodeEntry] = []
     @State private var showSourcePicker = false
@@ -989,7 +990,8 @@ struct SeriesDetailView: View {
         guard TMDB.apiKey != nil else { return }
         let seasons = episodes.compactMap(\.season)
         guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: seasons) else { return }
-        if meta.backdropURL == nil { meta.backdropURL = extra.backdropURL }
+        let backdropEnabled = UserDefaults.standard.object(forKey: "tmdb_backdrop") as? Bool ?? true
+        if backdropEnabled, meta.backdropURL == nil { meta.backdropURL = extra.backdropURL }
         episodes = episodes.map { ep in
             var ep = ep
             if let season = ep.season, let episode = ep.episode,
@@ -1004,6 +1006,10 @@ struct SeriesDetailView: View {
 
     /// 播完自动下一集（设置页开关，默认开）：同来源序号优先。
     private func playNextIfEnabled() {
+        // 播完清理还原文件（设置页开关，默认关）：先记下当前文件再切下一集
+        if UserDefaults.standard.bool(forKey: "cleanup_after_play"), let file = playingFile {
+            Task { await Cloud189.shared.deleteRestored(fileId: file.fileId, fileName: file.fileName) }
+        }
         let enabled = UserDefaults.standard.object(forKey: "auto_next") as? Bool ?? true
         guard enabled, let playingId,
               let idx = episodeGroups.firstIndex(where: { $0.contains { $0.id == playingId } }),
@@ -1026,13 +1032,14 @@ struct SeriesDetailView: View {
             let cas: CasFile
             do { cas = try await CasPool.shared.issueCas(entryId: ep.id) }
             catch { throw StageError(stage: "取CAS", underlying: error) }
-            let url: URL
-            do { url = try await Cloud189.shared.restoreAndPlayURL(cas) }
+            let restored: Cloud189.RestoredFile
+            do { restored = try await Cloud189.shared.restoreAndPlayURL(cas) }
             catch let e as StageError { throw e }
             catch { throw StageError(stage: "天翼秒传还原", underlying: error) }
             let record = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)
             startTime = (record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0
-            playURL = url
+            playURL = restored.url
+            playingFile = restored
             // 播放器顶部标题显示剧名+集号，不用 cas.name（池子给的是 UUID 文件名）
             let seriesTitle = meta.title.isEmpty ? item.title : meta.title
             playTitle = "\(seriesTitle) · \(episodeShort(ep))"
@@ -1095,6 +1102,22 @@ enum ProgressStore {
     }
 }
 
+/// 账号打码：手机号 138••••1234，邮箱首字+•••@域名，其余隐中间。
+func maskAccount(_ raw: String) -> String {
+    let v = raw.trimmingCharacters(in: .whitespaces)
+    if v.contains("@") {
+        let parts = v.split(separator: "@", maxSplits: 1)
+        let head = parts.first.map { String($0.prefix(1)) } ?? ""
+        return "\(head)•••@\(parts.count > 1 ? String(parts[1]) : "")"
+    }
+    let digits = v.filter(\.isNumber)
+    if digits.count == v.count, v.count >= 7 {
+        return "\(v.prefix(3))••••\(v.suffix(4))"
+    }
+    if v.count <= 2 { return v }
+    return "\(v.prefix(1))•••\(v.suffix(1))"
+}
+
 // MARK: 设置
 
 struct SettingsView: View {
@@ -1103,22 +1126,51 @@ struct SettingsView: View {
     @State private var password = ""
     @State private var tmdbKey = ""
     @State private var hasTMDBKey = false
+    @State private var restoreFolder = ""
     @State private var message: String?
     @State private var showAuth = false
     @AppStorage("auto_next") private var autoNext = true
     @AppStorage("subtitle_default") private var subtitleDefault = true
+    @AppStorage("cleanup_after_play") private var cleanupAfterPlay = false
+    @AppStorage("tmdb_backdrop") private var tmdbBackdrop = true
+
+    /// 样图式行：彩色图标块 + 标题 + 右侧状态。
+    private func row(_ icon: String, _ color: Color, _ title: String, _ value: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(color, in: RoundedRectangle(cornerRadius: 8))
+            Text(title)
+            Spacer()
+            Text(value).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+
+    private func toggleRow(_ icon: String, _ color: Color, _ title: String,
+                           _ binding: Binding<Bool>) -> some View {
+        Toggle(isOn: binding) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 30, height: 30)
+                    .background(color, in: RoundedRectangle(cornerRadius: 8))
+                Text(title)
+            }
+        }
+    }
 
     var body: some View {
         Form {
-            Section {
+            Section("片池账号") {
+                row("play.tv.fill", .blue, "授权状态",
+                    state.authorized ? "已授权 · 免配额" : "未登录")
+                if state.authorized, let name = state.accountName {
+                    row("person.fill", .indigo, "账号", maskAccount(name))
+                }
                 if state.authorized {
-                    LabeledContent("授权状态") {
-                        Label("已授权 · 免配额", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                    }
-                    if let name = state.accountName {
-                        LabeledContent("账号", value: name)
-                    }
                     Button("重新授权") { showAuth = true }
                     Button("退出登录", role: .destructive) {
                         Task {
@@ -1127,21 +1179,16 @@ struct SettingsView: View {
                         }
                     }
                 } else {
-                    LabeledContent("授权状态", value: "未登录")
                     Button("登录片池") { showAuth = true }
                 }
-            } header: {
-                Text("片池账号")
-            } footer: {
-                Text("设备码授权，取用不扣每小时额度；可在片池网页「账号 → 授权应用」随时解除。")
             }
 
             Section {
                 if state.hasCloud189 {
-                    LabeledContent("账号", value: user.isEmpty ? "已保存" : user)
-                    LabeledContent("密码", value: "••••••••")
+                    row("cloud.fill", .cyan, "账号", user.isEmpty ? "已保存" : maskAccount(user))
+                    row("lock.fill", .gray, "密码", "已保存")
                 } else {
-                    LabeledContent("状态", value: "未保存")
+                    row("cloud.fill", .cyan, "状态", "未保存")
                 }
                 TextField(state.hasCloud189 ? "更换账号（手机号/账号）" : "手机号/账号", text: $user)
                     .textInputAutocapitalization(.never)
@@ -1158,6 +1205,21 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(user.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+                HStack(spacing: 12) {
+                    Image(systemName: "folder.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(Color.orange, in: RoundedRectangle(cornerRadius: 8))
+                    Text("还原文件夹")
+                    Spacer()
+                    TextField("CASPlayer", text: $restoreFolder)
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .frame(maxWidth: 160)
+                        .onSubmit { saveRestoreFolder() }
+                }
                 if state.hasCloud189 {
                     Button("清除天翼账号", role: .destructive) {
                         Task {
@@ -1169,13 +1231,13 @@ struct SettingsView: View {
                     }
                 }
             } header: {
-                Text("天翼账号")
+                Text("天翼云盘")
             } footer: {
-                Text("播放时用这个账号秒传还原到个人云 CASPlayer 文件夹，再取直链播放。只存手机本地，不上传任何服务器。")
+                Text("播放时秒传还原到个人云「\(restoreFolder.isEmpty ? "CASPlayer" : restoreFolder)」文件夹再取直链；改文件夹名后回车保存。账号密码只存手机本地。")
             }
 
             Section {
-                LabeledContent("API Key", value: hasTMDBKey ? "已保存" : "未填写")
+                row("photo.fill", .purple, "API Key", hasTMDBKey ? "已保存" : "未填写")
                 SecureField(hasTMDBKey ? "更换 TMDB API Key" : "TMDB API Key", text: $tmdbKey)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -1186,6 +1248,7 @@ struct SettingsView: View {
                     message = "TMDB Key 已保存，只存在这台手机的 Keychain 里"
                 }
                 .disabled(tmdbKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                toggleRow("photo.on.rectangle.angled", .pink, "详情页背景图", $tmdbBackdrop)
                 if hasTMDBKey {
                     Button("清除 TMDB Key", role: .destructive) {
                         TMDB.clearKey()
@@ -1200,17 +1263,15 @@ struct SettingsView: View {
             }
 
             Section("播放") {
-                Toggle("自动播放下一集", isOn: $autoNext)
-                Toggle("字幕默认开启", isOn: $subtitleDefault)
+                toggleRow("forward.end.fill", .green, "自动播放下一集", $autoNext)
+                toggleRow("captions.bubble.fill", .teal, "字幕默认开启", $subtitleDefault)
+                toggleRow("trash.fill", .red, "播完清理还原文件", $cleanupAfterPlay)
             }
 
             Section("关于") {
-                LabeledContent("应用", value: "CASPlayer")
-                LabeledContent("版本",
-                               value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-                Text("片池浏览/取 CAS 免配额；视频靠天翼秒传还原后直链播放，还原文件留在你的个人云 CASPlayer 文件夹，可自行清理。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                row("info.circle.fill", .gray, "版本",
+                    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+                row("play.rectangle.fill", .black, "播放内核", "KSPlayer")
             }
 
             if let message {
@@ -1225,7 +1286,20 @@ struct SettingsView: View {
         .task {
             user = Keychain.get("cloud189_user") ?? ""
             hasTMDBKey = TMDB.apiKey != nil
+            restoreFolder = Cloud189.restoreFolderName
             await state.refresh()
         }
+    }
+
+    private func saveRestoreFolder() {
+        let name = restoreFolder.trimmingCharacters(in: .whitespaces)
+        if name.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "restore_folder")
+            restoreFolder = "CASPlayer"
+        } else {
+            UserDefaults.standard.set(name, forKey: "restore_folder")
+            restoreFolder = name
+        }
+        message = "还原文件夹已改为「\(restoreFolder)」"
     }
 }
