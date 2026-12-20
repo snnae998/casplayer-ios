@@ -21,8 +21,9 @@ enum Net {
     static func data(for request: URLRequest, cookies: Bool = false) async throws -> (Data, URLResponse) {
         var lastError: Error?
         for attempt in 0..<3 {
+            if Task.isCancelled { throw CancellationError() }
             if attempt > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(attempt) * 800_000_000)
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 800_000_000)
             }
             var req = request
             req.setValue("close", forHTTPHeaderField: "Connection")
