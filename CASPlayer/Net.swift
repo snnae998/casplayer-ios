@@ -38,6 +38,9 @@ enum Net {
             if cookies {
                 cfg.httpCookieStorage = HTTPCookieStorage.shared
                 cfg.httpShouldSetCookies = true
+                // ephemeral 默认 cookie 接受策略为 never，登录 cookie 存不下来，
+                // 网页端接口会报 cookieUserSession is null。必须显式 always。
+                cfg.httpCookieAcceptPolicy = .always
             }
             let session = URLSession(configuration: cfg)
             do {
