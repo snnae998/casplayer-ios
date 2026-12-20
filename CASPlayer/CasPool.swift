@@ -236,10 +236,15 @@ actor CasPool {
         return try JSONSerialization.jsonObject(with: data)
     }
 
-    func catalog(page: Int) async throws -> (items: [SeriesItem], hasMore: Bool, total: Int?, rawCount: Int, rawIds: [String]) {
-        // page_size 尽量一次多拉，减少逐页往返；接口不认时会被忽略
-        let json = try await getJSON("/api/v1/catalog",
-                                     query: ["page": String(page), "page_size": "100"])
+    func catalog(page: Int, offset: Int = 0) async throws -> (items: [SeriesItem], hasMore: Bool, total: Int?, rawCount: Int, rawIds: [String]) {
+        // 分页参数名未在对接指南写明（只有 page=1 示例）：page/page_num/offset
+        // 与 page_size/limit 同传，接口认哪个用哪个、不认的忽略，避免 page
+        // 不被认时每页返回同一页导致片源拉不全。offset 与 page 保持一致。
+        let json = try await getJSON("/api/v1/catalog", query: [
+            "page": String(page), "page_num": String(page),
+            "offset": String(offset),
+            "page_size": "100", "limit": "100",
+        ])
         return parseSeriesList(json)
     }
 
