@@ -136,3 +136,37 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
         }
     }
 }
+
+/// 自适应远程图：容器比例固定，图片比例不匹配时不硬裁主体——
+/// 底层同图放大模糊填充，前景完整显示（fit）居中。
+/// 海报卡用 2/3、剧照/选集缩略图用 16/9。
+struct AdaptiveRemoteImage: View {
+    let url: URL?
+    var aspect: CGFloat
+    var placeholderIcon: String = "film"
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                CachedAsyncImage(url: url) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.secondary.opacity(0.15)
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .blur(radius: 14)
+                .clipped()
+                CachedAsyncImage(url: url) { image in
+                    image.resizable().scaledToFit()
+                } placeholder: {
+                    Image(systemName: placeholderIcon)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
+        .aspectRatio(aspect, contentMode: .fit)
+    }
+}
