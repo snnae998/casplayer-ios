@@ -575,10 +575,23 @@ struct SeriesDetailView: View {
         return order.compactMap { map[$0] }
     }
 
+    @State private var showPlayer = false
+
     var body: some View {
         GeometryReader { geo in
-            let landscape = geo.size.width > geo.size.height
-            VStack(spacing: 0) {
+            detailScroll(width: geo.size.width)
+                .navigationBarHidden(true)
+        }
+        // 点集弹出全屏播放器并强制横屏，退出回详情竖屏；详情不再内嵌播放器
+        .fullScreenCover(isPresented: $showPlayer, onDismiss: {
+            Orientation.portrait()
+            cleanupPlayingFileIfEnabled()
+            playURL = nil
+            playingId = nil
+            playingEntry = nil
+        }) {
+            ZStack(alignment: .topTrailing) {
+                Color.black.ignoresSafeArea()
                 if let playURL {
                     PlayerView(url: playURL, title: playTitle, startTime: startTime,
                                onProgress: { current, total in
@@ -590,23 +603,12 @@ struct SeriesDetailView: View {
                                },
                                onEnded: { playNextIfEnabled() },
                                onError: { reconnectAfterLinkError() })
-                    .frame(width: geo.size.width,
-                           height: landscape ? geo.size.height : geo.size.width * 9 / 16)
-                    .background(Color.black)
-                    .overlay(alignment: .topTrailing) {
-                        // 返回钮放右上，不遮播放器左上标题
-                        if !landscape {
-                            glassButton("chevron.left") { dismiss() }
-                                .padding(.trailing, 16).padding(.top, 54)
-                        }
-                    }
+                    .ignoresSafeArea()
                 }
-                if !landscape || playURL == nil {
-                    detailScroll(width: geo.size.width)
-                }
+                glassButton("xmark") { showPlayer = false }
+                    .padding(.trailing, 20).padding(.top, 16)
             }
-            .ignoresSafeArea(edges: playURL == nil ? [] : .top)
-            .navigationBarHidden(true)
+            .onAppear { Orientation.landscape() }
         }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -638,15 +640,10 @@ struct SeriesDetailView: View {
     private func detailScroll(width: CGFloat) -> some View {
         ScrollView {
             ZStack(alignment: .top) {
-                // 沉浸背景层只在未播放时：播放时简介区纯底色，不透背景图。
-                if playURL == nil {
-                    immersiveBackdrop(width: width)
-                }
+                immersiveBackdrop(width: width)
                 VStack(alignment: .center, spacing: 14) {
-                if playURL == nil {
-                    header(width: width)
-                    infoBlock.padding(.horizontal, 24).padding(.top, -42)
-                }
+                header(width: width)
+                infoBlock.padding(.horizontal, 24).padding(.top, -42)
                 if let errorText {
                     Text(errorText).foregroundStyle(.red)
                         .multilineTextAlignment(.center).padding(.horizontal, 24)
@@ -682,7 +679,7 @@ struct SeriesDetailView: View {
             }
         }
         .background(Color(.systemBackground))
-        .ignoresSafeArea(edges: playURL == nil ? .top : [])
+        .ignoresSafeArea(edges: .top)
     }
 
     /// 沉浸背景：图片自身用渐隐遮罩淡到页面底色，无图片下沿硬边、无色带。
@@ -1121,7 +1118,7 @@ struct SeriesDetailView: View {
         let enabled = UserDefaults.standard.object(forKey: "auto_next") as? Bool ?? true
         guard enabled, let playingId,
               let idx = episodeGroups.firstIndex(where: { $0.contains { $0.id == playingId } }),
-              idx + 1 < episodeGroups.count else { return }
+              idx + 1 < episodeGroups.count else { showPlayer = false; return }
         let sourceIdx = episodeGroups[idx].firstIndex { $0.id == playingId } ?? 0
         let nextGroup = episodeGroups[idx + 1]
         let next = nextGroup[min(sourceIdx, nextGroup.count - 1)]
@@ -1187,6 +1184,7 @@ struct SeriesDetailView: View {
             playTitle = "\(seriesTitle) · \(episodeShort(ep))"
             playingId = ep.id
             progressTick += 1
+            showPlayer = true
         } catch {
             errorText = error.localizedDescription
         }
