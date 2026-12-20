@@ -576,6 +576,7 @@ struct SeriesDetailView: View {
     }
 
     @State private var showPlayer = false
+    @State private var playerNotice: String?
 
     var body: some View {
         GeometryReader { geo in
@@ -587,6 +588,7 @@ struct SeriesDetailView: View {
             Orientation.portrait()
             cleanupPlayingFileIfEnabled()
             playURL = nil
+            playerNotice = nil
             playingId = nil
             playingEntry = nil
         }) {
@@ -607,6 +609,16 @@ struct SeriesDetailView: View {
                 }
                 glassButton("xmark") { showPlayer = false }
                     .padding(.trailing, 20).padding(.top, 16)
+                if let playerNotice {
+                    Text(playerNotice)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.black.opacity(0.65), in: Capsule())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, 18)
+                        .allowsHitTesting(false)
+                }
             }
             .onAppear { Orientation.landscape() }
         }
@@ -1082,7 +1094,7 @@ struct SeriesDetailView: View {
 
     /// 看完清理还原文件（开关开时）：播完/切集/离开详情都清，不用等播完。
     private func cleanupPlayingFileIfEnabled() {
-        guard UserDefaults.standard.bool(forKey: "cleanup_after_play"), let file = playingFile else { return }
+        guard CleanupSwitch.isOn, let file = playingFile else { return }
         playingFile = nil
         Task {
             await Cloud189.shared.setPlayingFileId(nil)
@@ -1156,14 +1168,16 @@ struct SeriesDetailView: View {
             // 盘里不留文件。删失败不阻断播放：提示 + 记待清理，退出时再清。
             var deleteNotice: String? = nil
             var fileKept = true
-            if !keepFile, UserDefaults.standard.bool(forKey: "cleanup_after_play") {
+            if !keepFile, CleanupSwitch.isOn {
                 do {
                     try await Cloud189.shared.deleteRestored(
                         fileId: restored.fileId, fileName: restored.fileName, folderId: restored.folderId)
                     fileKept = false
+                    playerNotice = "已取链即删，天翼盘里不留文件"
                 } catch {
                     PendingDeleteStore.add(restored)
                     deleteNotice = "取链即删失败，文件暂留天翼，退出后自动清理：\(error.localizedDescription)"
+                    playerNotice = deleteNotice
                 }
             }
             let record = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)
@@ -1188,6 +1202,14 @@ struct SeriesDetailView: View {
         } catch {
             errorText = error.localizedDescription
         }
+    }
+}
+
+/// 看完清理开关：默认开（取链即删）。旧版默认关且 UserDefaults.bool 未设时恒 false，
+/// 用户没手动开过就永远不删、提示又被全屏播放器盖住，看起来像没生效。
+enum CleanupSwitch {
+    static var isOn: Bool {
+        UserDefaults.standard.object(forKey: "cleanup_after_play") as? Bool ?? true
     }
 }
 
@@ -1269,7 +1291,7 @@ struct SettingsView: View {
     @State private var restoreFolder = "CASPlayer"
     @AppStorage("auto_next") private var autoNext = true
     @AppStorage("subtitle_default") private var subtitleDefault = true
-    @AppStorage("cleanup_after_play") private var cleanupAfterPlay = false
+    @AppStorage("cleanup_after_play") private var cleanupAfterPlay = true
     @AppStorage("tmdb_backdrop") private var tmdbBackdrop = true
     @State private var sweepStatus = ""
 
