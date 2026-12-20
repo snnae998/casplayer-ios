@@ -1327,6 +1327,13 @@ struct SeriesDetailView: View {
             : String(format: "%02d:%02d", s / 60, s % 60)
     }
 
+    /// 详情页背景来源：默认片池海报（不用 TMDB Key，照安卓）；
+    /// 选 TMDB 横版背景图且填了 Key 才用，未填 Key 自动回退海报不报错。
+    static var useTMDBBackdrop: Bool {
+        UserDefaults.standard.string(forKey: "backdrop_source") == "tmdb"
+            && TMDB.apiKey != nil
+    }
+
     private func load() async {
         isFavorite = FavoritesStore.contains(item)
         watchedIds = WatchedStore.all(seriesKey: seriesKey)
@@ -1352,7 +1359,9 @@ struct SeriesDetailView: View {
             episodes = detail.episodes
             debugKeys = detail.debugKeys
             loading = false
-            if let b = meta.backdropURL { Task { await preloadBackdrop(b) } }
+            if Self.useTMDBBackdrop, let b = meta.backdropURL {
+                Task { await preloadBackdrop(b) }
+            }
             _ = await tmdbTask.value
             await enrichEpisodesFromTMDB(tmdbId: tmdbId)
         } catch {
@@ -1373,7 +1382,7 @@ struct SeriesDetailView: View {
     private func enrichFromTMDB(tmdbId: Int) async {
         guard TMDB.apiKey != nil else { return }
         guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: []) else { return }
-        let backdropEnabled = UserDefaults.standard.object(forKey: "tmdb_backdrop") as? Bool ?? true
+        let backdropEnabled = Self.useTMDBBackdrop
         if backdropEnabled, meta.backdropURL == nil { meta.backdropURL = extra.backdropURL }
         if !extra.genres.isEmpty { meta.genres = extra.genres }
         if meta.overview == nil { meta.overview = extra.overview }
@@ -1604,7 +1613,7 @@ struct SettingsView: View {
     @AppStorage("recycle_interval_minutes") private var recycleIntervalMinutes = 0
     @State private var cleaning = false
     @State private var confirmClearRecycle = false
-    @AppStorage("tmdb_backdrop") private var tmdbBackdrop = true
+    @AppStorage("backdrop_source") private var backdropSource = "poster"
     @State private var sweepStatus = ""
 
     var body: some View {
@@ -1685,15 +1694,25 @@ struct SettingsView: View {
                     }
                 }
 
-                section("媒体信息 (TMDB)", footer: "自动获取影片集剧照与详情页背景") {
+                section("媒体信息", footer: backdropSource == "tmdb"
+                        ? "TMDB 横版背景图需填写 API Key，未填自动回退片池海报"
+                        : "详情页背景用片池海报，不用 TMDB Key") {
                     NavigationLink {
-                        TMDBKeyEditView(hasTMDBKey: $hasTMDBKey)
+                        BackdropSourceEditView(backdropSource: $backdropSource)
                     } label: {
-                        navRow("film.fill", .purple, "TMDB API Key", hasTMDBKey ? "已保存" : "未填写")
+                        navRow("photo.fill", .red, "详情页背景来源",
+                               backdropSource == "tmdb" ? "TMDB横版背景图" : "片池海报")
                     }
                     .buttonStyle(.plain)
-                    divider
-                    toggleRow("photo.fill", .red, "详情页背景图", $tmdbBackdrop)
+                    if backdropSource == "tmdb" {
+                        divider
+                        NavigationLink {
+                            TMDBKeyEditView(hasTMDBKey: $hasTMDBKey)
+                        } label: {
+                            navRow("film.fill", .purple, "TMDB API Key", hasTMDBKey ? "已保存" : "未填写")
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
 
                 section("播放设置") {
@@ -2119,6 +2138,42 @@ struct RestoreFolderEditView: View {
         .navigationTitle("还原文件夹")
         .navigationBarTitleDisplayMode(.inline)
         .task { name = Cloud189.restoreFolderName }
+    }
+}
+
+/// 详情页背景来源二级页：片池海报（默认，不用 Key）/ TMDB 横版背景图（需 Key）。
+struct BackdropSourceEditView: View {
+    @Binding var backdropSource: String
+    var body: some View {
+        Form {
+            Section {
+                option("poster", "片池海报", "用片池海报作详情页背景，不用 TMDB Key")
+                option("tmdb", "TMDB横版背景图", "用 TMDB 横版背景图，需填写 API Key；未填自动回退片池海报")
+            } footer: {
+                Text("海报与背景图都走本地磁盘缓存，重启 App 不重新下载。")
+            }
+        }
+        .navigationTitle("详情页背景来源")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func option(_ value: String, _ title: String, _ subtitle: String) -> some View {
+        Button {
+            backdropSource = value
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundColor(Color(uiColor: .label))
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if backdropSource == value {
+                    Image(systemName: "checkmark")
+                        .foregroundColor(.blue)
+                        .font(.body.weight(.semibold))
+                }
+            }
+        }
     }
 }
 
