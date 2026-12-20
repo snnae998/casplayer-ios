@@ -174,6 +174,38 @@ actor Cloud189 {
         return try jsonDict(text)
     }
 
+    /// AList 189pc post() 同款：签名不带 params，参数走明文 query/form。
+    /// createFolder/createBatchTask 必须走这条；加密 params 会让服务端按无 params
+    /// 重算签名，必然 sessionsignature is not match（1.037-1.039 真机证据）。
+    private func signedPlainRequest(_ urlString: String,
+                                    query: [String: String] = [:],
+                                    form: [String: String]? = nil) async throws -> [String: Any] {
+        try await ensureLogin()
+        guard let sk = sessionKey, let ss = sessionSecret else {
+            throw Cloud189Error.message("天翼未登录")
+        }
+        let date = Self.httpDate()
+        let path = URL(string: urlString)?.path ?? ""
+        let signText = "SessionKey=\(sk)&Operate=POST&RequestURI=\(path)&Date=\(date)"
+        let sig = hmacSha1Hex(key: ss, text: signText).uppercased()
+        var comps = URLComponents(string: urlString)!
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "clientType", value: "TELEPC"),
+            URLQueryItem(name: "version", value: "6.2"),
+            URLQueryItem(name: "channelId", value: "web_cloud.189.cn"),
+            URLQueryItem(name: "rand", value: "\(Int.random(in: 0...99999))_\(Int.random(in: 0...999999999))"),
+        ]
+        items += query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        comps.queryItems = items
+        let text = try await httpText("POST", comps.url!, form: form, headers: [
+            "Date": date, "SessionKey": sk,
+            "X-Request-ID": UUID().uuidString,
+            "Signature": sig,
+            "Accept": "application/json;charset=UTF-8",
+        ])
+        return try jsonDict(text)
+    }
+
     // MARK: 文件与还原
 
     private func listFolder(_ folderId: String) async throws -> (folders: [String: String], files: [String: (id: String, size: Int64)]) {
@@ -228,43 +260,20 @@ actor Cloud189 {
         let name = Self.restoreFolderName
         let (folders, _) = try await listFolder("-11")
         if let id = folders[name] { return (id, nil) }
-
+        // AList MakeDir 同款：POST api.cloud.189.cn/createFolder.action，
+        // query 明文 parentFolderId/folderName/relativePath，签名不带 params。
+        // 网页端 cookie 路需先 ssoLogin 换 cookieUserSession（安卓 fetchWebCookie），
+        // 我们登录只拿到 sessionKey/secret、没走 ssoLogin，故网页端必报 cookie null，不再走。
         var lastDetail = ""
-        // 预热网页端会话：登录只走了 api 域，cloud.189.cn 的 cookieUserSession
-        // 要访问一次网页端才会种下；再手动拼 Cookie 头双保险。
-        _ = try? await httpText("GET", URL(string: "https://cloud.189.cn/web/main/")!)
-        _ = try? await httpText("GET", URL(string: "https://cloud.189.cn/api/portal/getUserInfoForPortal.action")!)
-        // 网页端接口（安卓同款）：Cookie 鉴权，POST 表单
         do {
-            let text = try await httpText(
-                "POST", URL(string: "https://cloud.189.cn/api/open/file/createFolder.action")!,
-                form: ["parentFolderId": "-11", "folderName": name, "relativePath": ""],
-                headers: ["Referer": "https://cloud.189.cn/web/main/",
-                          "Accept": "application/json;charset=UTF-8",
-                          "Cookie": Self.cookieHeader(for: "https://cloud.189.cn/")])
-            if let r = try? jsonDict(text) {
-                if let id = Self.folderId(from: r) { return (id, nil) }
-                lastDetail = Self.serverDetail(r)
-            } else {
-                lastDetail = String(text.prefix(120))
-            }
-            let (again, _) = try await listFolder("-11")
-            if let id = again[name] { return (id, nil) }
-        } catch {
-            lastDetail = error.localizedDescription
-        }
-        // 兜底：签名接口（大概率仍拒，仅防网页端临时不可用）
-        do {
-            let r = try await signedRequest("POST", "https://api.cloud.189.cn/createFolder.action",
-                                            params: ["parentFolderId": "-11", "folderName": name, "relativePath": ""])
+            let r = try await signedPlainRequest(
+                "https://api.cloud.189.cn/createFolder.action",
+                query: ["parentFolderId": "-11", "folderName": name, "relativePath": ""])
             if let id = Self.folderId(from: r) { return (id, nil) }
-            if lastDetail.isEmpty { lastDetail = Self.serverDetail(r) }
+            lastDetail = Self.serverDetail(r)
             let (again, _) = try await listFolder("-11")
             if let id = again[name] { return (id, nil) }
-        } catch {
-            if lastDetail.isEmpty { lastDetail = error.localizedDescription }
-        }
-        // 建不了不阻断播放：落根目录先播，明确提示用户（能播优先）。
+        } catch { lastDetail = error.localizedDescription }
         return ("-11", "提示：还原文件夹「\(name)」创建失败\(lastDetail.isEmpty ? "" : "（\(lastDetail)）")，本集先落个人云根目录播放，不影响观看。")
     }
 
@@ -309,29 +318,36 @@ actor Cloud189 {
     func deleteRestored(fileId: String, fileName: String, folderId: String) async throws {
         try await ensureLogin()
         let infos = "[{\"fileId\":\"\(fileId)\",\"fileName\":\"\(fileName)\",\"isFolder\":0}]"
+        // AList CreateBatchTask 同款：POST /batch/createBatchTask.action（注意 /batch 前缀），
+        // form 明文 type/taskInfos，签名不带 params。旧代码缺 /batch 且加密 params，
+        // 服务端按无 params 重算必然 sessionsignature is not match。
         var lastDetail = ""
-        // 网页端（安卓同款，cookie 鉴权）
-        _ = try? await httpText("GET", URL(string: "https://cloud.189.cn/web/main/")!)
         do {
-            let text = try await httpText(
-                "POST", URL(string: "https://cloud.189.cn/api/open/batch/createBatchTask.action")!,
-                form: ["type": "DELETE", "taskInfos": infos],
-                headers: ["Referer": "https://cloud.189.cn/web/main/",
-                          "Accept": "application/json;charset=UTF-8",
-                          "Cookie": Self.cookieHeader(for: "https://cloud.189.cn/")])
-            if let r = try? jsonDict(text) { lastDetail = Self.serverDetail(r) }
-            else { lastDetail = String(text.prefix(120)) }
-            if try await verifyDeleted(fileId: fileId, fileName: fileName, folderId: folderId) { return }
-        } catch { lastDetail = error.localizedDescription }
-        // 签名接口兜底
-        do {
-            let r = try await signedRequest("POST", "https://api.cloud.189.cn/createBatchTask.action",
-                                            params: ["type": "DELETE", "taskInfos": infos])
-            let d = Self.serverDetail(r)
-            if !d.isEmpty { lastDetail = d }
-            if try await verifyDeleted(fileId: fileId, fileName: fileName, folderId: folderId) { return }
+            let r = try await signedPlainRequest(
+                "https://api.cloud.189.cn/batch/createBatchTask.action",
+                form: ["type": "DELETE", "taskInfos": infos])
+            lastDetail = Self.serverDetail(r)
+            if let taskId = r["taskId"] { await waitBatchTask(type: "DELETE", taskId: "\(taskId)") }
+            if try await verifyDeleted(fileId: fileId, fileName: fileName, folderId: folderId) {
+                // AList Delete 同款：删后 CLEAR_RECYCLE 真释放空间（尽力，不阻断）
+                if let r2 = try? await signedPlainRequest(
+                    "https://api.cloud.189.cn/batch/createBatchTask.action",
+                    form: ["type": "CLEAR_RECYCLE", "taskInfos": infos]),
+                   let tid = r2["taskId"] { await waitBatchTask(type: "CLEAR_RECYCLE", taskId: "\(tid)") }
+                return
+            }
         } catch { lastDetail = error.localizedDescription }
         throw Cloud189Error.message("清理还原文件失败\(lastDetail.isEmpty ? "" : "：\(lastDetail)")，文件还在天翼「\(Self.restoreFolderName)」/根目录，已记入待清理下次重试。")
+    }
+
+    private func waitBatchTask(type: String, taskId: String) async {
+        for _ in 0..<10 {
+            guard let r = try? await signedPlainRequest(
+                "https://api.cloud.189.cn/batch/checkBatchTask.action",
+                form: ["type": type, "taskId": taskId]) else { return }
+            if (r["taskStatus"] as? NSNumber)?.intValue == 4 { return }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
     }
 
     private func verifyDeleted(fileId: String, fileName: String, folderId: String) async throws -> Bool {
@@ -371,27 +387,14 @@ actor Cloud189 {
 
     /// 清空回收站（多路尝试，任一成功即止；全失败如实回报不假装）。
     private func clearRecycleBin() async -> String {
-        _ = try? await httpText("GET", URL(string: "https://cloud.189.cn/web/main/")!)
-        let cookie = Self.cookieHeader(for: "https://cloud.189.cn/")
-        let webAttempts: [(String, [String: String])] = [
-            ("https://cloud.189.cn/api/open/batch/createBatchTask.action",
-             ["type": "EMPTY_RECYCLE", "taskInfos": "[]"]),
-            ("https://cloud.189.cn/api/open/file/clearRecycleBin.action", [:]),
-        ]
-        for (url, form) in webAttempts {
-            if let text = try? await httpText("POST", URL(string: url)!, form: form,
-                headers: ["Referer": "https://cloud.189.cn/web/main/",
-                          "Accept": "application/json;charset=UTF-8", "Cookie": cookie]),
-               let r = try? jsonDict(text) {
-                let code = (r["res_code"] as? NSNumber)?.intValue ?? (r["code"] as? NSNumber)?.intValue
-                if code == 0 || code == 200 { return "回收站已清" }
-            }
+        if let r = try? await signedPlainRequest(
+            "https://api.cloud.189.cn/batch/createBatchTask.action",
+            form: ["type": "CLEAR_RECYCLE", "taskInfos": "[]"]),
+           r["taskId"] != nil {
+            await waitBatchTask(type: "CLEAR_RECYCLE", taskId: "\(r["taskId"]!)")
+            return "回收站已清"
         }
-        if let r = try? await signedRequest("POST", "https://api.cloud.189.cn/clearRecycleBin.action", params: [:]) {
-            let code = (r["res_code"] as? NSNumber)?.intValue
-            if code == 0 { return "回收站已清" }
-        }
-        return "回收站清理接口未确认（残留文件已进回收站，空间稍后自动释放）"
+        return "回收站清理未确认（残留文件已进回收站）"
     }
 
     /// 秒传还原 CAS 并返回播放直链。池子没命中明确报错，不假装成功。

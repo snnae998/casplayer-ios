@@ -588,12 +588,19 @@ struct SeriesDetailView: View {
                     .frame(width: geo.size.width,
                            height: landscape ? geo.size.height : geo.size.width * 9 / 16)
                     .background(Color.black)
+                    .overlay(alignment: .topLeading) {
+                        if !landscape {
+                            glassButton("chevron.left") { dismiss() }
+                                .padding(.leading, 16).padding(.top, 8)
+                        }
+                    }
                 }
                 if !landscape || playURL == nil {
                     detailScroll(width: geo.size.width)
                 }
             }
-            .navigationBarHidden(playURL == nil || landscape)
+            .ignoresSafeArea(edges: playURL == nil ? [] : .top)
+            .navigationBarHidden(true)
         }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -627,9 +634,7 @@ struct SeriesDetailView: View {
             ZStack(alignment: .top) {
                 // 沉浸背景层：图延伸到信息区背后，渐变跨集标题/年份/类型
                 // 一直淡到页面底色，整页一个底，无横线无色带。
-                if playURL == nil {
-                    immersiveBackdrop(width: width)
-                }
+                immersiveBackdrop(width: width)
                 VStack(alignment: .center, spacing: 14) {
                 if playURL == nil {
                     header(width: width)
@@ -670,14 +675,14 @@ struct SeriesDetailView: View {
             }
         }
         .background(Color(.systemBackground))
-        .ignoresSafeArea(edges: playURL == nil ? .top : [])
+        .ignoresSafeArea(edges: .top)
     }
 
     /// 沉浸背景：高 1.85 倍宽，图在上、长渐变从图下部开始，
     /// 跨集标题/年份/类型/按钮区一直淡到 systemBackground，与页面底同色。
     private func immersiveBackdrop(width: CGFloat) -> some View {
-        let height = width * 1.85
-        let imageHeight = width * 1.18
+        let height = width * 2.30
+        let imageHeight = width * 1.02
         return ZStack(alignment: .top) {
             AsyncImage(url: meta.posterURL ?? item.posterURL) { image in
                 image.resizable().scaledToFill()
@@ -695,11 +700,12 @@ struct SeriesDetailView: View {
             }
             // 长渐变：图下部开始淡，跨集标题/年份/类型一直落到页面底色
             LinearGradient(stops: [
-                .init(color: .clear, location: 0.26),
-                .init(color: Color(.systemBackground).opacity(0.42), location: 0.44),
-                .init(color: Color(.systemBackground).opacity(0.80), location: 0.57),
-                .init(color: Color(.systemBackground).opacity(0.96), location: 0.68),
-                .init(color: Color(.systemBackground), location: 0.80),
+                .init(color: .clear, location: 0.18),
+                .init(color: Color(.systemBackground).opacity(0.25), location: 0.30),
+                .init(color: Color(.systemBackground).opacity(0.55), location: 0.40),
+                .init(color: Color(.systemBackground).opacity(0.82), location: 0.48),
+                .init(color: Color(.systemBackground).opacity(0.96), location: 0.56),
+                .init(color: Color(.systemBackground), location: 0.66),
                 .init(color: Color(.systemBackground), location: 1.0),
             ], startPoint: .top, endPoint: .bottom)
             .frame(height: height)
@@ -710,7 +716,7 @@ struct SeriesDetailView: View {
 
     /// 头图占位：只留高度与玻璃按钮，图与渐变在 immersiveBackdrop 背景层。
     private func header(width: CGFloat) -> some View {
-        let height = width * 1.18
+        let height = width * 1.02
         return ZStack(alignment: .top) {
             Color.clear.frame(width: width, height: height)
             HStack {
