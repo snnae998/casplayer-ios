@@ -36,6 +36,25 @@ struct EpisodeEntry: Identifiable, Hashable {
     let name: String
     let size: Int64?
     let label: String
+    var stillURL: URL? = nil
+    var overview: String? = nil
+    var airDate: String? = nil
+    var runtime: Int? = nil
+}
+
+/// 详情元数据：池子给什么用什么，缺失字段为 nil，UI 隐藏对应行，不编造。
+struct SeriesMeta {
+    var title: String = ""
+    var backdropURL: URL? = nil
+    var posterURL: URL? = nil
+    var overview: String? = nil
+    var year: String? = nil
+    var genres: [String] = []
+    var rating: String? = nil
+    var runtime: Int? = nil
+    var category: String? = nil
+    var episodeCount: Int? = nil
+    var seasonCount: Int? = nil
 }
 
 struct CasFile {
@@ -193,12 +212,29 @@ actor CasPool {
         throw CasPoolError.badResponse("搜索参数不被接受")
     }
 
-    func seriesDetail(tmdbId: Int) async throws -> (title: String, episodes: [EpisodeEntry], debugKeys: String) {
+    func seriesDetail(tmdbId: Int) async throws -> (meta: SeriesMeta, episodes: [EpisodeEntry], debugKeys: String) {
         let json = try await getJSON("/api/v1/series/\(tmdbId)")
         let root = (json as? [String: Any]) ?? [:]
         let seriesDict = (root["series"] as? [String: Any]) ?? root
-        let title = str(seriesDict, ["title", "name", "series_title"])
+        var meta = SeriesMeta()
+        meta.title = str(seriesDict, ["title", "name", "series_title"])
             ?? str(root, ["title", "name", "series_title"]) ?? "剧集"
+        meta.backdropURL = urlValue(seriesDict, ["backdrop_url", "backdrop", "backdrop_path"])
+            ?? urlValue(root, ["backdrop_url", "backdrop", "backdrop_path"])
+        meta.posterURL = urlValue(seriesDict, ["poster_url", "poster", "poster_path"])
+        meta.overview = str(seriesDict, ["overview", "description", "intro", "summary"])
+        meta.year = str(seriesDict, ["year"]) ?? int(seriesDict, ["year"]).map(String.init)
+            ?? str(seriesDict, ["first_air_date", "release_date", "air_date"]).map { String($0.prefix(4)) }
+        if let g = seriesDict["genres"] as? [Any] {
+            meta.genres = g.compactMap { ($0 as? String) ?? str(($0 as? [String: Any]) ?? [:], ["name"]) }
+        } else if let g = str(seriesDict, ["genres", "genre"]) {
+            meta.genres = g.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        meta.rating = str(seriesDict, ["rating", "vote_average", "score"])
+        meta.runtime = int(seriesDict, ["runtime", "episode_run_time", "duration"])
+        meta.category = str(seriesDict, ["category_label", "category", "media_type"])
+        meta.episodeCount = int(seriesDict, ["episodes_with_source", "episode_count", "total_episodes"])
+        meta.seasonCount = int(seriesDict, ["season_count", "seasons_count", "total_seasons"])
         var episodes: [EpisodeEntry] = []
         collectEpisodes(json, into: &episodes)
         // 同 entry_id 去重，保留第一条
@@ -209,7 +245,7 @@ actor CasPool {
         }
         // 调试兜底：解析为空时把结构键名带出去显示（只含键名与数组长度，不含任何值/令牌）
         let debugKeys = episodes.isEmpty ? describeShape(json) : ""
-        return (title, episodes, debugKeys)
+        return (meta, episodes, debugKeys)
     }
 
     /// 只描述 JSON 结构（键名+数组长度，深度 3），不输出任何字段值。
@@ -325,17 +361,23 @@ actor CasPool {
     /// （CasPoolEpisode(episode=…, sources=[CasPoolEpisodeSource(entryId=…)]），
     /// 故任意层级、任意键都往下找，季/集号从父级透传，带 entry_id 的都收。
     private func collectEpisodes(_ value: Any, into out: inout [EpisodeEntry],
-                                 seasonHint: Int? = nil, episodeHint: Int? = nil, depth: Int = 0) {
+                                 seasonHint: Int? = nil, episodeHint: Int? = nil,
+                                 stillHint: URL? = nil, overviewHint: String? = nil,
+                                 airDateHint: String? = nil, runtimeHint: Int? = nil, depth: Int = 0) {
         if depth > 8 { return }
         if let arr = value as? [Any] {
             for v in arr {
-                collectEpisodes(v, into: &out, seasonHint: seasonHint, episodeHint: episodeHint, depth: depth + 1)
+                collectEpisodes(v, into: &out, seasonHint: seasonHint, episodeHint: episodeHint, stillHint: stillHint, overviewHint: overviewHint, airDateHint: airDateHint, runtimeHint: runtimeHint, depth: depth + 1)
             }
             return
         }
         guard let dict = value as? [String: Any] else { return }
         let season = int(dict, ["season", "season_number", "seasonNumber"]) ?? seasonHint
         let episode = int(dict, ["episode", "episode_number", "episodeNumber"]) ?? episodeHint
+        let still = urlValue(dict, ["still_url", "still_path", "still", "thumbnail_url", "image_url"]) ?? stillHint
+        let overview = str(dict, ["overview", "description", "intro"]) ?? overviewHint
+        let airDate = str(dict, ["air_date", "airDate"]) ?? airDateHint
+        let runtime = int(dict, ["runtime", "duration"]) ?? runtimeHint
         // entry_id 是取用主键（dex: entry_id/entryId）；无 entry_id 时，
         // 带集号/文件名的 id 也当条目收（容错）
         let entryId = int(dict, ["entry_id", "entryId"])
@@ -351,10 +393,11 @@ actor CasPool {
             }
             if let size { labelParts.append(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
             out.append(EpisodeEntry(id: entryId, season: season, episode: episode,
-                                    name: name, size: size, label: labelParts.joined(separator: " · ")))
+                                    name: name, size: size, label: labelParts.joined(separator: " · "),
+                                    stillURL: still, overview: overview, airDate: airDate, runtime: runtime))
         }
         for (_, v) in dict {
-            collectEpisodes(v, into: &out, seasonHint: season, episodeHint: episode, depth: depth + 1)
+            collectEpisodes(v, into: &out, seasonHint: season, episodeHint: episode, stillHint: still, overviewHint: overview, airDateHint: airDate, runtimeHint: runtime, depth: depth + 1)
         }
     }
 
@@ -371,6 +414,10 @@ actor CasPool {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
+    private func urlValue(_ d: [String: Any], _ keys: [String]) -> URL? {
+        str(d, keys).flatMap { URL(string: $0, relativeTo: CasPoolConfig.base)?.absoluteURL }
     }
 
     private func str(_ d: [String: Any], _ keys: [String]) -> String? {
