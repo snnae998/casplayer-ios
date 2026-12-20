@@ -2,7 +2,10 @@ platform :ios, '16.0'
 use_frameworks!
 
 target 'CASPlayer' do
-  pod 'MobileVLCKit', '~> 3.6'
+  pod 'KSPlayer', :git => 'https://github.com/kingslay/KSPlayer.git', :branch => 'main'
+  pod 'DisplayCriteria', :git => 'https://github.com/kingslay/KSPlayer.git', :branch => 'main'
+  pod 'FFmpegKit', :git => 'https://github.com/kingslay/FFmpegKit.git', :branch => 'main'
+  pod 'Libass', :git => 'https://github.com/kingslay/FFmpegKit.git', :branch => 'main'
 end
 
 post_install do |installer|
