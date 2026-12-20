@@ -29,6 +29,8 @@ struct SeriesItem: Identifiable, Hashable, Codable {
     let subtitle: String
     var episodeCount: Int? = nil
     var year: String? = nil
+    var inPool: Bool? = nil
+    var episodesWithSource: Int? = nil
 }
 
 struct EpisodeEntry: Identifiable, Hashable {
@@ -69,12 +71,27 @@ struct CasFile {
 enum CasPoolError: LocalizedError {
     case http(Int, String)
     case notAuthorized
+    case notInPool
     case badResponse(String)
     var errorDescription: String? {
         switch self {
-        case .http(let code, let body): return "片池接口错误 HTTP \(code)：\(body.prefix(200))"
+        case .http(let code, let body):
+            // 只提取 JSON 里的 detail/message 短句，HTML 等原始响应体绝不展示
+            if let data = body.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                for key in ["detail", "message", "error_description", "error"] {
+                    if let text = obj[key] as? String, !text.isEmpty, text.count <= 80,
+                       !text.contains("<") {
+                        if text == "series not in pool" { return "片池暂无这部剧的资源" }
+                        return "片池接口错误（HTTP \(code)）：\(text)"
+                    }
+                }
+            }
+            return "片池接口错误（HTTP \(code)），请稍后再试"
         case .notAuthorized: return "尚未授权片池，请先完成设备码授权"
-        case .badResponse(let s): return "片池返回无法解析：\(s.prefix(200))"
+        case .notInPool: return "片池暂无这部剧的资源"
+        case .badResponse:
+            return "片池返回无法解析，请稍后再试"
         }
     }
 }
@@ -185,6 +202,7 @@ actor CasPool {
             comps.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
         }
         var req = URLRequest(url: comps.url!)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Bearer \(try await validAccessToken())", forHTTPHeaderField: "Authorization")
         let (data, resp) = try await Net.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -215,7 +233,14 @@ actor CasPool {
     }
 
     func seriesDetail(tmdbId: Int) async throws -> (meta: SeriesMeta, episodes: [EpisodeEntry], debugKeys: String) {
-        let json = try await getJSON("/api/v1/series/\(tmdbId)")
+        let json: Any
+        do {
+            json = try await getJSON("/api/v1/series/\(tmdbId)")
+        } catch CasPoolError.http(let code, let body)
+            where code == 404 && body.contains("series not in pool") {
+            // catalog 里混有 TMDB 条目（in_pool=false），池子并无此剧
+            throw CasPoolError.notInPool
+        }
         let root = (json as? [String: Any]) ?? [:]
         let seriesDict = (root["series"] as? [String: Any]) ?? root
         var meta = SeriesMeta()
@@ -270,34 +295,78 @@ actor CasPool {
     }
 
     /// 取 CAS（免配额）：POST /issues 拿 token，再 GET /issues/{token}.cas。
+    /// 真机实证：POST 响应可能被 WAF 改写成 403 HTML 跳转页，内含
+    /// script 跳转 /api/v1/issues/{token}.cas —— token 其实已发出。
+    /// 故无论状态码，先从响应体提取 .cas 路径，提取到就带 Authorization 下载。
     func issueCas(entryId: Int) async throws -> CasFile {
+        let token = try await validAccessToken()
         var req = URLRequest(url: CasPoolConfig.base.appendingPathComponent("/api/v1/issues"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(try await validAccessToken())", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["entry_id": entryId])
         let (data, resp) = try await Net.data(for: req)
-        try check(resp, data)
-        let json = try JSONSerialization.jsonObject(with: data)
-        let dict = (json as? [String: Any]) ?? [:]
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let body = String(data: data, encoding: .utf8) ?? ""
 
-        // 响应可能直接带 cas 内容、下载地址或 token，三种都兼容
-        if let casText = str(dict, ["cas", "cas_content", "content"]) {
-            return try parseCas(casText)
+        // 1) HTML 跳转页 / 任意响应体里提取 .cas 下载路径
+        if let path = extractCasPath(body) {
+            return try await downloadCas(path: path, token: token)
         }
-        if let urlText = str(dict, ["cas_url", "download_url", "url", "file_url"]),
-           let url = URL(string: urlText, relativeTo: CasPoolConfig.base) {
-            let (casData, casResp) = try await Net.data(from: url)
-            try check(casResp, casData)
-            return try parseCas(String(data: casData, encoding: .utf8) ?? "")
+        // 2) 正常 JSON 响应
+        if (200..<300).contains(code),
+           let json = try? JSONSerialization.jsonObject(with: data),
+           let dict = json as? [String: Any] {
+            if let casText = str(dict, ["cas", "cas_content", "content"]) {
+                return try parseCas(casText)
+            }
+            if let urlText = str(dict, ["cas_url", "download_url", "url", "file_url"]),
+               let url = URL(string: urlText, relativeTo: CasPoolConfig.base) {
+                return try await downloadCas(url: url.absoluteURL, token: token)
+            }
+            if let issueToken = str(dict, ["token", "issue_token", "download_token"]) {
+                return try await downloadCas(path: "/api/v1/issues/\(issueToken).cas", token: token)
+            }
         }
-        if let token = str(dict, ["token", "issue_token", "download_token"]) {
-            let url = CasPoolConfig.base.appendingPathComponent("/api/v1/issues/\(token).cas")
-            let (casData, casResp) = try await Net.data(from: url)
-            try check(casResp, casData)
-            return try parseCas(String(data: casData, encoding: .utf8) ?? "")
+        // 3) 响应体本身就是 CAS 内容（Base64/JSON）
+        if (200..<300).contains(code), let cas = try? parseCas(body) {
+            return cas
         }
-        throw CasPoolError.badResponse(String(data: data, encoding: .utf8) ?? "")
+        throw CasPoolError.http(code, body)
+    }
+
+    private func extractCasPath(_ body: String) -> String? {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"/api/v1/issues/[A-Za-z0-9_\-\.]+\.cas"#),
+              let match = regex.firstMatch(in: body, range: NSRange(body.startIndex..., in: body)),
+              let range = Range(match.range, in: body) else { return nil }
+        return String(body[range])
+    }
+
+    private func downloadCas(path: String, token: String) async throws -> CasFile {
+        try await downloadCas(url: CasPoolConfig.base.appendingPathComponent(path), token: token)
+    }
+
+    private func downloadCas(url: URL, token: String) async throws -> CasFile {
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, resp) = try await Net.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let body = String(data: data, encoding: .utf8) ?? ""
+        if let cas = try? parseCas(body) { return cas }
+        // 下载响应若又是跳转页，再提取一层（只一层，防死循环）
+        if let path = extractCasPath(body),
+           CasPoolConfig.base.appendingPathComponent(path) != url {
+            var req2 = URLRequest(url: CasPoolConfig.base.appendingPathComponent(path))
+            req2.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (data2, resp2) = try await Net.data(for: req2)
+            let body2 = String(data: data2, encoding: .utf8) ?? ""
+            if let cas = try? parseCas(body2) { return cas }
+            throw CasPoolError.http((resp2 as? HTTPURLResponse)?.statusCode ?? 0, body2)
+        }
+        throw CasPoolError.http(code, body)
     }
 
     func parseCas(_ text: String) throws -> CasFile {
@@ -348,6 +417,11 @@ actor CasPool {
             let tmdb = int(d, ["tmdb_id"])
             let rawId = tmdb.map(String.init) ?? str(d, ["id"]) ?? ""
             guard !rawId.isEmpty, seen.insert(rawId).inserted else { return nil }
+            // catalog 混有 TMDB 条目：in_pool=false 或 episodes_with_source=0 的
+            // 池子并无资源，点进去详情必 404，海报墙/搜索直接过滤
+            let inPool = d["in_pool"] as? Bool
+            let withSource = int(d, ["episodes_with_source"])
+            if inPool == false || withSource == 0 { return nil }
             let title = str(d, ["title", "name"]) ?? "未命名"
             let poster = str(d, ["poster_url", "poster"]).flatMap { URL(string: $0, relativeTo: CasPoolConfig.base)?.absoluteURL }
             var parts: [String] = []
@@ -357,7 +431,8 @@ actor CasPool {
             return SeriesItem(id: rawId, tmdbId: tmdb, title: title, posterURL: poster,
                               subtitle: parts.joined(separator: " · "),
                               episodeCount: int(d, ["episodes_with_source", "episode_count", "total_episodes"]),
-                              year: str(d, ["year"]) ?? int(d, ["year"]).map(String.init))
+                              year: str(d, ["year"]) ?? int(d, ["year"]).map(String.init),
+                              inPool: inPool, episodesWithSource: withSource)
         }
         return (items, hasMore)
     }
