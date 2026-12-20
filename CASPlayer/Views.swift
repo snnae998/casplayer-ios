@@ -624,7 +624,13 @@ struct SeriesDetailView: View {
 
     private func detailScroll(width: CGFloat) -> some View {
         ScrollView {
-            VStack(alignment: .center, spacing: 14) {
+            ZStack(alignment: .top) {
+                // 沉浸背景层：图延伸到信息区背后，渐变跨集标题/年份/类型
+                // 一直淡到页面底色，整页一个底，无横线无色带。
+                if playURL == nil {
+                    immersiveBackdrop(width: width)
+                }
+                VStack(alignment: .center, spacing: 14) {
                 if playURL == nil {
                     header(width: width)
                     infoBlock.padding(.horizontal, 24).padding(.top, -42)
@@ -659,42 +665,54 @@ struct SeriesDetailView: View {
                     }
                     episodeSections
                 }
+                }
+                .padding(.bottom, 90)
             }
-            .padding(.bottom, 90)
         }
+        .background(Color(.systemBackground))
         .ignoresSafeArea(edges: playURL == nil ? .top : [])
     }
 
-    /// 沉浸式头图：全幅铺到顶、约半屏高、底部渐变淡入页面背景；
-    /// 无 backdrop 时海报模糊放大做氛围底 + 居中清晰海报，避免硬裁人脸。
+    /// 沉浸背景：高 1.85 倍宽，图在上、长渐变从图下部开始，
+    /// 跨集标题/年份/类型/按钮区一直淡到 systemBackground，与页面底同色。
+    private func immersiveBackdrop(width: CGFloat) -> some View {
+        let height = width * 1.85
+        let imageHeight = width * 1.18
+        return ZStack(alignment: .top) {
+            AsyncImage(url: meta.posterURL ?? item.posterURL) { image in
+                image.resizable().scaledToFill()
+            } placeholder: { Color.secondary.opacity(0.2) }
+            .frame(width: width, height: imageHeight)
+            .blur(radius: 22)
+            .clipped()
+            .overlay(Color.black.opacity(0.25))
+            if let backdropImage {
+                Image(uiImage: backdropImage)
+                    .resizable().scaledToFill()
+                    .frame(width: width, height: imageHeight)
+                    .clipped()
+                    .transition(.opacity)
+            }
+            // 长渐变：图下部开始淡，跨集标题/年份/类型一直落到页面底色
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0.26),
+                .init(color: Color(.systemBackground).opacity(0.42), location: 0.44),
+                .init(color: Color(.systemBackground).opacity(0.80), location: 0.57),
+                .init(color: Color(.systemBackground).opacity(0.96), location: 0.68),
+                .init(color: Color(.systemBackground), location: 0.80),
+                .init(color: Color(.systemBackground), location: 1.0),
+            ], startPoint: .top, endPoint: .bottom)
+            .frame(height: height)
+        }
+        .frame(width: width, height: height)
+        .clipped()
+    }
+
+    /// 头图占位：只留高度与玻璃按钮，图与渐变在 immersiveBackdrop 背景层。
     private func header(width: CGFloat) -> some View {
         let height = width * 1.18
         return ZStack(alignment: .top) {
-            ZStack(alignment: .bottom) {
-                // 稳定占位：海报模糊全幅打底（不显示中间卡），背景图预加载完淡入覆盖，布局不变不跳变。
-                AsyncImage(url: meta.posterURL ?? item.posterURL) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: { Color.secondary.opacity(0.2) }
-                .frame(width: width, height: height)
-                .clipped()
-                .blur(radius: 22)
-                .overlay(Color.black.opacity(0.25))
-                if let backdropImage {
-                    Image(uiImage: backdropImage)
-                        .resizable().scaledToFill()
-                        .frame(width: width, height: height)
-                        .clipped()
-                        .transition(.opacity)
-                }
-                // 长渐变融入底色：中段开始淡、底部完全落到页面背景，无硬线
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0.38),
-                    .init(color: Color(.systemBackground).opacity(0.55), location: 0.68),
-                    .init(color: Color(.systemBackground).opacity(0.92), location: 0.88),
-                    .init(color: Color(.systemBackground), location: 1.0),
-                ], startPoint: .top, endPoint: .bottom)
-                .frame(height: height)
-            }
+            Color.clear.frame(width: width, height: height)
             HStack {
                 glassButton("chevron.left") { dismiss() }
                 Spacer()
