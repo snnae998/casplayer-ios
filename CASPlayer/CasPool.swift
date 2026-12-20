@@ -21,12 +21,14 @@ struct TokenResponse: Decodable {
     let expires_in: Int
 }
 
-struct SeriesItem: Identifiable, Hashable {
+struct SeriesItem: Identifiable, Hashable, Codable {
     let id: String
     let tmdbId: Int?
     let title: String
     let posterURL: URL?
     let subtitle: String
+    var episodeCount: Int? = nil
+    var year: String? = nil
 }
 
 struct EpisodeEntry: Identifiable, Hashable {
@@ -352,7 +354,10 @@ actor CasPool {
             if let y = str(d, ["year"]) ?? int(d, ["year"]).map(String.init) { parts.append(y) }
             if let c = int(d, ["episodes_with_source", "episode_count", "total_episodes"]) { parts.append("\(c) 集") }
             if let cat = str(d, ["category_label", "category", "media_type"]) { parts.append(cat) }
-            return SeriesItem(id: rawId, tmdbId: tmdb, title: title, posterURL: poster, subtitle: parts.joined(separator: " · "))
+            return SeriesItem(id: rawId, tmdbId: tmdb, title: title, posterURL: poster,
+                              subtitle: parts.joined(separator: " · "),
+                              episodeCount: int(d, ["episodes_with_source", "episode_count", "total_episodes"]),
+                              year: str(d, ["year"]) ?? int(d, ["year"]).map(String.init))
         }
         return (items, hasMore)
     }
