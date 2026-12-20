@@ -22,10 +22,16 @@ enum TMDB {
         var stillURL: URL?
         var title: String?
         var overview: String?
+        var runtime: Int?
+        var airDate: String?
     }
 
     struct Enrichment {
         var backdropURL: URL?
+        var genres: [String] = []
+        var overview: String?
+        var rating: String?
+        var runtime: Int?
         var episodes: [String: EpisodeInfo] = [:]  // "season-episode"
     }
 
@@ -33,9 +39,18 @@ enum TMDB {
     static func enrich(tmdbId: Int, seasons: [Int]) async -> Enrichment? {
         guard let key = apiKey else { return nil }
         var result = Enrichment()
-        if let tv = await get("/3/tv/\(tmdbId)", key: key),
-           let path = tv["backdrop_path"] as? String, !path.isEmpty {
-            result.backdropURL = URL(string: "https://image.tmdb.org/t/p/w1280\(path)")
+        if let tv = await get("/3/tv/\(tmdbId)?append=content_ratings", key: key) {
+            if let path = tv["backdrop_path"] as? String, !path.isEmpty {
+                result.backdropURL = URL(string: "https://image.tmdb.org/t/p/w1280\(path)")
+            }
+            result.genres = (tv["genres"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+            if let o = tv["overview"] as? String, !o.isEmpty { result.overview = o }
+            result.runtime = (tv["episode_run_time"] as? [Int])?.first
+            let ratings = ((tv["content_ratings"] as? [String: Any])?["results"] as? [[String: Any]]) ?? []
+            let pick = ratings.first { ($0["iso_3166_1"] as? String) == "KR" }
+                ?? ratings.first { ($0["iso_3166_1"] as? String) == "US" }
+                ?? ratings.first
+            if let r = pick?["rating"] as? String, !r.isEmpty { result.rating = r }
         }
         await withTaskGroup(of: (Int, [[String: Any]]?).self) { group in
             for season in Set(seasons).sorted() where season > 0 {
@@ -56,6 +71,8 @@ enum TMDB {
                 if let overview = ep["overview"] as? String, !overview.isEmpty {
                     info.overview = overview
                 }
+                info.runtime = ep["runtime"] as? Int
+                if let air = ep["air_date"] as? String, !air.isEmpty { info.airDate = air }
                 result.episodes["\(season)-\(num)"] = info
             }
             }
@@ -66,7 +83,8 @@ enum TMDB {
     /// v4 读取令牌是 JWT 形态（长串带点），走 Bearer 头；v3 Key 走 api_key 参数。
     private static func get(_ path: String, key: String) async -> [String: Any]? {
         var comps = URLComponents(string: "https://api.themoviedb.org\(path)")!
-        var query = [URLQueryItem(name: "language", value: "zh-CN")]
+        var query = comps.queryItems ?? []
+        query.append(URLQueryItem(name: "language", value: "zh-CN"))
         let isBearer = key.count > 60 && key.contains(".")
         if !isBearer { query.append(URLQueryItem(name: "api_key", value: key)) }
         comps.queryItems = query
