@@ -11,12 +11,12 @@ targets:
       - CASPlayer
     dependencies:
       - package: KSPlayer
-        product: KSPlayerUI
+        product: KSPlayer
     info:
       path: CASPlayer/Info.plist
       properties:
         CFBundleDisplayName: CASPlayer
-        CFBundleShortVersionString: "1.03"
+        CFBundleShortVersionString: "1.031"
         CFBundleVersion: "4"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
@@ -37,4 +37,4 @@ targets:
 packages:
   KSPlayer:
     url: https://github.com/kingslay/KSPlayer.git
-    branch: main
+    exactVersion: 2.3.4
