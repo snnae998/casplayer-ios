@@ -101,7 +101,7 @@ actor Cloud189 {
             throw Cloud189Error.message("天翼要求设备二次校验：请先在同一网络用官方客户端/网页登录一次，再回来重试")
         }
         guard let toUrl = submit["toUrl"] as? String, !toUrl.isEmpty else {
-            let msg = (submit["msg"] as? String) ?? submitText.prefix(200)
+            let msg = (submit["msg"] as? String) ?? String(submitText.prefix(200))
             throw Cloud189Error.message("天翼登录失败：\(msg)")
         }
 
