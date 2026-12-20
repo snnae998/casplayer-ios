@@ -433,6 +433,8 @@ struct CatalogView: View {
     @State private var errorText: String?
     @State private var keyword = ""
     @State private var searching = false
+    @State private var totalCount: Int?
+    @State private var cancelRetries = 0
 
     private let columns = [GridItem(.adaptive(minimum: 108), spacing: 14)]
 
@@ -443,9 +445,16 @@ struct CatalogView: View {
                     .padding([.horizontal, .top])
             }
             if let errorText {
-                Text(errorText)
-                    .foregroundStyle(.red)
-                    .padding()
+                VStack(spacing: 10) {
+                    Text(errorText)
+                        .foregroundStyle(.red)
+                    Button("重新加载") {
+                        cancelRetries = 0
+                        Task { await loadNext() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding()
             }
             LazyVGrid(columns: columns, spacing: 18) {
                 ForEach(items) { item in
@@ -485,6 +494,13 @@ struct CatalogView: View {
             .padding()
             if loading {
                 ProgressView().padding()
+            } else if !items.isEmpty && !searching {
+                // 加载计数：真机可直接核对片源是否加全
+                Text(totalCount.map { "已加载 \(items.count) 部 · 片池共 \($0) 部（含无源条目）" }
+                     ?? "已加载 \(items.count) 部")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom)
             }
         }
         .navigationTitle("首页")
@@ -493,6 +509,8 @@ struct CatalogView: View {
             page = 1
             hasMore = true
             searching = false
+            totalCount = nil
+            cancelRetries = 0
             await loadNext()
         }
         .task(id: state.authorized) {
@@ -500,23 +518,45 @@ struct CatalogView: View {
         }
     }
 
+    /// 全量加载：逐页拉完整个片池，不再靠滑到底部触发分页。
+    /// 旧逻辑只拉一页、靠最后一项 onAppear 续拉：onAppear 在 loading 期间
+    /// 触发会被 guard 吞掉且不再重发，或加载被取消后停在半截，片源加不全。
     private func loadNext() async {
         guard state.authorized, !loading, hasMore else { return }
         loading = true
         defer { loading = false }
         do {
-            // in_pool=false 条目已被过滤，一页可能剩 0 条，自动续拉
-            for _ in 0..<5 {
+            // 安全上限 100 页防接口异常死循环；整页原始条目为 0 时 parse 已置 hasMore=false
+            for _ in 0..<100 {
+                guard hasMore else { break }
                 let result = try await CasPool.shared.catalog(page: page)
                 let known = Set(items.map(\.id))
                 let fresh = result.items.filter { !known.contains($0.id) }
                 items += fresh
                 hasMore = result.hasMore
+                if let total = result.total { totalCount = total }
                 page += 1
-                if !fresh.isEmpty || !hasMore { break }
+                cancelRetries = 0
+                if result.rawCount == 0 { break }
             }
             errorText = nil
         } catch {
+            // 取消不是错误：.task(id:) 切 id / 切标签页都会取消在途加载。
+            // 旧逻辑把 CancellationError 原样红字展示，且 task id 不变不再重跑，
+            // 首页就空着报错。改为静默，并用脱离视图生命周期的任务自动重试，
+            // page 已保留进度，从被取消的那页续拉。
+            if error is CancellationError || (error as? URLError)?.code == .cancelled
+                || Task.isCancelled {
+                errorText = nil
+                if cancelRetries < 3 {
+                    cancelRetries += 1
+                    Task {
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        await loadNext()
+                    }
+                }
+                return
+            }
             errorText = error.localizedDescription
         }
     }
