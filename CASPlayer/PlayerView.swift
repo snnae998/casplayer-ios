@@ -83,7 +83,7 @@ final class KSPlayerViewController: UIViewController {
         playerView.set(resource: KSPlayerResource(url: url, options: options, name: title))
     }
 
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .allButUpsideDown }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
     override var shouldAutorotate: Bool { true }
 
     override func viewWillDisappear(_ animated: Bool) {
