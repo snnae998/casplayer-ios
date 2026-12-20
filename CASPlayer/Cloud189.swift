@@ -291,6 +291,7 @@ actor Cloud189 {
         let fileId: String
         let fileName: String
         var notice: String? = nil
+        var folderId: String = "-11"
     }
 
     private static func cookieHeader(for urlString: String) -> String {
@@ -299,11 +300,44 @@ actor Cloud189 {
         return cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
 
-    /// 播完清理：把还原文件移入天翼回收站（createBatchTask DELETE）。
-    func deleteRestored(fileId: String, fileName: String) async {
+    /// 看完清理：删还原文件并核对真删掉。安卓走网页端 cookie 接口
+    /// /api/open/batch/createBatchTask.action，签名域同名接口会静默失败，
+    /// 故网页端优先、签名兜底；每路删后列表核对，失败抛错不静默。
+    func deleteRestored(fileId: String, fileName: String, folderId: String) async throws {
+        try await ensureLogin()
         let infos = "[{\"fileId\":\"\(fileId)\",\"fileName\":\"\(fileName)\",\"isFolder\":0}]"
-        _ = try? await signedRequest("POST", "https://api.cloud.189.cn/createBatchTask.action",
-                                     params: ["type": "DELETE", "taskInfos": infos])
+        var lastDetail = ""
+        // 网页端（安卓同款，cookie 鉴权）
+        _ = try? await httpText("GET", URL(string: "https://cloud.189.cn/web/main/")!)
+        do {
+            let text = try await httpText(
+                "POST", URL(string: "https://cloud.189.cn/api/open/batch/createBatchTask.action")!,
+                form: ["type": "DELETE", "taskInfos": infos],
+                headers: ["Referer": "https://cloud.189.cn/web/main/",
+                          "Accept": "application/json;charset=UTF-8",
+                          "Cookie": Self.cookieHeader(for: "https://cloud.189.cn/")])
+            if let r = try? jsonDict(text) { lastDetail = Self.serverDetail(r) }
+            else { lastDetail = String(text.prefix(120)) }
+            if try await verifyDeleted(fileId: fileId, fileName: fileName, folderId: folderId) { return }
+        } catch { lastDetail = error.localizedDescription }
+        // 签名接口兜底
+        do {
+            let r = try await signedRequest("POST", "https://api.cloud.189.cn/createBatchTask.action",
+                                            params: ["type": "DELETE", "taskInfos": infos])
+            let d = Self.serverDetail(r)
+            if !d.isEmpty { lastDetail = d }
+            if try await verifyDeleted(fileId: fileId, fileName: fileName, folderId: folderId) { return }
+        } catch { lastDetail = error.localizedDescription }
+        throw Cloud189Error.message("清理还原文件失败\(lastDetail.isEmpty ? "" : "：\(lastDetail)")，文件还在天翼「\(Self.restoreFolderName)」/根目录，已记入待清理下次重试。")
+    }
+
+    private func verifyDeleted(fileId: String, fileName: String, folderId: String) async throws -> Bool {
+        for _ in 0..<4 {
+            let (_, files) = try await listFolder(folderId)
+            if files[fileName]?.id != fileId { return true }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        return false
     }
 
     /// 秒传还原 CAS 并返回播放直链。池子没命中明确报错，不假装成功。
@@ -313,7 +347,7 @@ actor Cloud189 {
         let (_, existing) = try await listFolder(folderId)
         if let hit = existing[cas.name], hit.size == cas.size {
             return RestoredFile(url: try await downloadURL(fileId: hit.id),
-                                fileId: hit.id, fileName: cas.name, notice: folderNotice)
+                                fileId: hit.id, fileName: cas.name, notice: folderNotice, folderId: folderId)
         }
 
         let escapedName = cas.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? cas.name
@@ -342,7 +376,7 @@ actor Cloud189 {
             let (_, files) = try await listFolder(folderId)
             if let hit = files[cas.name], hit.size == cas.size {
                 return RestoredFile(url: try await downloadURL(fileId: hit.id),
-                                    fileId: hit.id, fileName: cas.name, notice: folderNotice)
+                                    fileId: hit.id, fileName: cas.name, notice: folderNotice, folderId: folderId)
             }
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
