@@ -193,10 +193,12 @@ actor CasPool {
         throw CasPoolError.badResponse("搜索参数不被接受")
     }
 
-    func seriesDetail(tmdbId: Int) async throws -> (title: String, episodes: [EpisodeEntry]) {
+    func seriesDetail(tmdbId: Int) async throws -> (title: String, episodes: [EpisodeEntry], debugKeys: String) {
         let json = try await getJSON("/api/v1/series/\(tmdbId)")
         let root = (json as? [String: Any]) ?? [:]
-        let title = str(root, ["title", "name", "series_title"]) ?? "剧集"
+        let seriesDict = (root["series"] as? [String: Any]) ?? root
+        let title = str(seriesDict, ["title", "name", "series_title"])
+            ?? str(root, ["title", "name", "series_title"]) ?? "剧集"
         var episodes: [EpisodeEntry] = []
         collectEpisodes(json, into: &episodes)
         // 同 entry_id 去重，保留第一条
@@ -205,7 +207,28 @@ actor CasPool {
         episodes.sort {
             ($0.season ?? 0, $0.episode ?? 0, $0.name) < ($1.season ?? 0, $1.episode ?? 0, $1.name)
         }
-        return (title, episodes)
+        // 调试兜底：解析为空时把结构键名带出去显示（只含键名与数组长度，不含任何值/令牌）
+        let debugKeys = episodes.isEmpty ? describeShape(json) : ""
+        return (title, episodes, debugKeys)
+    }
+
+    /// 只描述 JSON 结构（键名+数组长度，深度 3），不输出任何字段值。
+    private func describeShape(_ value: Any, depth: Int = 0) -> String {
+        if depth > 3 { return "…" }
+        if let arr = value as? [Any] {
+            let inner = arr.first.map { describeShape($0, depth: depth + 1) } ?? ""
+            return "[\(arr.count) 项 \(inner)]"
+        }
+        if let dict = value as? [String: Any] {
+            let parts = dict.keys.sorted().map { key -> String in
+                if let v = dict[key], v is [Any] || v is [String: Any] {
+                    return "\(key):\(describeShape(v, depth: depth + 1))"
+                }
+                return key
+            }
+            return "{\(parts.joined(separator: ", "))}"
+        }
+        return "值"
     }
 
     /// 取 CAS（免配额）：POST /issues 拿 token，再 GET /issues/{token}.cas。
@@ -298,25 +321,40 @@ actor CasPool {
         return (items, hasMore)
     }
 
-    private func collectEpisodes(_ value: Any, into out: inout [EpisodeEntry], seasonHint: Int? = nil) {
+    /// 递归容错收集集条目：dex 实证详情结构含 seasons/episodes/sources 嵌套
+    /// （CasPoolEpisode(episode=…, sources=[CasPoolEpisodeSource(entryId=…)]），
+    /// 故任意层级、任意键都往下找，季/集号从父级透传，带 entry_id 的都收。
+    private func collectEpisodes(_ value: Any, into out: inout [EpisodeEntry],
+                                 seasonHint: Int? = nil, episodeHint: Int? = nil, depth: Int = 0) {
+        if depth > 8 { return }
         if let arr = value as? [Any] {
-            for v in arr { collectEpisodes(v, into: &out, seasonHint: seasonHint) }
+            for v in arr {
+                collectEpisodes(v, into: &out, seasonHint: seasonHint, episodeHint: episodeHint, depth: depth + 1)
+            }
             return
         }
         guard let dict = value as? [String: Any] else { return }
-        let season = int(dict, ["season", "season_number"]) ?? seasonHint
-        let entryId = int(dict, ["entry_id"]) ?? ((dict["episode"] != nil || dict["episode_number"] != nil || dict["file_name"] != nil) ? int(dict, ["id"]) : nil)
+        let season = int(dict, ["season", "season_number", "seasonNumber"]) ?? seasonHint
+        let episode = int(dict, ["episode", "episode_number", "episodeNumber"]) ?? episodeHint
+        // entry_id 是取用主键（dex: entry_id/entryId）；无 entry_id 时，
+        // 带集号/文件名的 id 也当条目收（容错）
+        let entryId = int(dict, ["entry_id", "entryId"])
+            ?? ((dict["episode"] != nil || dict["episode_number"] != nil
+                 || dict["file_name"] != nil || dict["filename"] != nil) ? int(dict, ["id"]) : nil)
         if let entryId {
-            let episode = int(dict, ["episode", "episode_number"])
-            let name = str(dict, ["file_name", "filename", "name", "title"]) ?? "第\(episode ?? entryId)集"
-            let size = int64(dict, ["size", "file_size"])
+            let name = str(dict, ["file_name", "filename", "fileName", "name", "title"])
+                ?? "第\(episode ?? entryId)集"
+            let size = int64(dict, ["size", "file_size", "fileSize"])
             var labelParts: [String] = []
-            if let q = str(dict, ["quality", "quality_label", "label", "resolution"]) { labelParts.append(q) }
+            if let q = str(dict, ["quality", "quality_label", "qualityLabel", "label", "resolution"]) {
+                labelParts.append(q)
+            }
             if let size { labelParts.append(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
-            out.append(EpisodeEntry(id: entryId, season: season, episode: episode, name: name, size: size, label: labelParts.joined(separator: " · ")))
+            out.append(EpisodeEntry(id: entryId, season: season, episode: episode,
+                                    name: name, size: size, label: labelParts.joined(separator: " · ")))
         }
-        for (key, v) in dict where ["episodes", "entries", "seasons", "items", "data", "files"].contains(key) {
-            collectEpisodes(v, into: &out, seasonHint: season)
+        for (_, v) in dict {
+            collectEpisodes(v, into: &out, seasonHint: season, episodeHint: episode, depth: depth + 1)
         }
     }
 
