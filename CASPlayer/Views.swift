@@ -694,7 +694,7 @@ struct SeriesDetailView: View {
         }
         .task { retryPendingDeletes(); await load() }
         .onDisappear { cleanupPlayingFileIfEnabled() }
-        .onAppear { if !showPlayer { Orientation.portrait() } }
+        .onAppear { if !showPlayer { Orientation.portrait() }; progressTick += 1 }
         .modifier(HideTabBar())
         .confirmationDialog("选择来源", isPresented: $showSourcePicker, titleVisibility: .visible) {
             ForEach(sourceChoices) { ep in
@@ -1053,6 +1053,13 @@ struct SeriesDetailView: View {
     }
 
     private var continueTarget: EpisodeEntry? {
+        // 上次播放集优先（点播即记，不等进度落盘）；条目 id 对不上时按季/集号兜底匹配
+        if let last = ProgressStore.lastPlayed(seriesKey: seriesKey) {
+            if let ep = episodes.first(where: { $0.id == last.entryId }) { return ep }
+            if let ep = episodes.first(where: { $0.season == last.season && $0.episode == last.episode }) {
+                return ep
+            }
+        }
         let record = ProgressStore.latest(seriesKey: seriesKey)
         return record.flatMap { rec in episodes.first { $0.id == rec.entryId } }
             ?? episodeGroups.first?.first
@@ -1172,10 +1179,12 @@ struct SeriesDetailView: View {
     private func scrollToCurrent(_ proxy: ScrollViewProxy, season: Int, groups: [[EpisodeEntry]]) {
         guard let targetId = scrollTargetGroupId,
               groups.contains(where: { $0.first?.id == targetId }) else { return }
-        // 等布局稳定再滚，避免首帧锚点还没生成
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            withAnimation(.easeInOut(duration: 0.35)) {
-                proxy.scrollTo(targetId, anchor: .center)
+        // 懒加载卡片首帧可能还没生成锚点，分几次重试滚动到继续播放集
+        for delay in [0.15, 0.5, 1.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    proxy.scrollTo(targetId, anchor: .center)
+                }
             }
         }
     }
@@ -1413,6 +1422,7 @@ struct SeriesDetailView: View {
             let seriesTitle = meta.title.isEmpty ? item.title : meta.title
             playTitle = "\(seriesTitle) · \(episodeShort(ep))"
             playingId = ep.id
+            ProgressStore.saveLastPlayed(seriesKey: seriesKey, entry: ep)
             progressTick += 1
             showPlayer = true
         } catch {
@@ -1469,6 +1479,29 @@ enum ProgressStore {
         guard let v = dict[String(entryId)], v.count >= 3 else { return nil }
         return Record(entryId: entryId, current: v[0], total: v[1],
                       updatedAt: Date(timeIntervalSince1970: v[2]))
+    }
+
+    struct LastPlayed {
+        let entryId: Int
+        let season: Int?
+        let episode: Int?
+    }
+
+    private static func lastKey(_ seriesKey: String) -> String { "last_played_\(seriesKey)" }
+
+    /// 点播成功即记上次播放集，详情蓝框/继续播放/自动滚动跟随它。
+    static func saveLastPlayed(seriesKey: String, entry: EpisodeEntry) {
+        UserDefaults.standard.set(
+            [entry.id, entry.season ?? -1, entry.episode ?? -1],
+            forKey: lastKey(seriesKey))
+    }
+
+    static func lastPlayed(seriesKey: String) -> LastPlayed? {
+        guard let v = UserDefaults.standard.array(forKey: lastKey(seriesKey)) as? [Int],
+              v.count >= 3 else { return nil }
+        return LastPlayed(entryId: v[0],
+                          season: v[1] >= 0 ? v[1] : nil,
+                          episode: v[2] >= 0 ? v[2] : nil)
     }
 
     static func latest(seriesKey: String) -> Record? {
