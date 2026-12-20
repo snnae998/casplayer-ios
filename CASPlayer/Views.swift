@@ -607,7 +607,7 @@ struct SeriesDetailView: View {
                 }
             }
         }
-        .task { await load() }
+        .task { retryPendingDeletes(); await load() }
         .onDisappear { cleanupPlayingFileIfEnabled() }
         .modifier(HideTabBar())
         .confirmationDialog("选择来源", isPresented: $showSourcePicker, titleVisibility: .visible) {
@@ -1078,7 +1078,31 @@ struct SeriesDetailView: View {
     private func cleanupPlayingFileIfEnabled() {
         guard UserDefaults.standard.bool(forKey: "cleanup_after_play"), let file = playingFile else { return }
         playingFile = nil
-        Task { await Cloud189.shared.deleteRestored(fileId: file.fileId, fileName: file.fileName) }
+        Task {
+            do {
+                try await Cloud189.shared.deleteRestored(fileId: file.fileId, fileName: file.fileName, folderId: file.folderId)
+            } catch {
+                // 失败不静默：记待清理队列，下次进详情重试，并提示
+                PendingDeleteStore.add(file)
+                errorText = error.localizedDescription
+            }
+        }
+    }
+
+    /// 进详情时重试上次没删掉的还原文件。
+    private func retryPendingDeletes() {
+        let pending = PendingDeleteStore.all()
+        guard !pending.isEmpty else { return }
+        Task {
+            for file in pending {
+                do {
+                    try await Cloud189.shared.deleteRestored(fileId: file.fileId, fileName: file.fileName, folderId: file.folderId)
+                    PendingDeleteStore.remove(file)
+                } catch {
+                    errorText = error.localizedDescription
+                }
+            }
+        }
     }
 
     /// 播完自动下一集（设置页开关，默认开）：同来源序号优先。
@@ -1614,5 +1638,30 @@ struct HideTabBar: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// 待清理队列：删除失败的还原文件记本地，下次进详情重试，不静默丢。
+enum PendingDeleteStore {
+    private static let key = "pending_deletes"
+    static func all() -> [Cloud189.RestoredFile] {
+        let raw = UserDefaults.standard.array(forKey: key) as? [[String: String]] ?? []
+        return raw.compactMap { d in
+            guard let id = d["fileId"], let name = d["fileName"] else { return nil }
+            return Cloud189.RestoredFile(url: URL(string: "about:blank")!, fileId: id,
+                                         fileName: name, folderId: d["folderId"] ?? "-11")
+        }
+    }
+    static func add(_ file: Cloud189.RestoredFile) {
+        var raw = UserDefaults.standard.array(forKey: key) as? [[String: String]] ?? []
+        if !raw.contains(where: { $0["fileId"] == file.fileId }) {
+            raw.append(["fileId": file.fileId, "fileName": file.fileName, "folderId": file.folderId])
+            UserDefaults.standard.set(raw, forKey: key)
+        }
+    }
+    static func remove(_ file: Cloud189.RestoredFile) {
+        var raw = UserDefaults.standard.array(forKey: key) as? [[String: String]] ?? []
+        raw.removeAll { $0["fileId"] == file.fileId }
+        UserDefaults.standard.set(raw, forKey: key)
     }
 }
