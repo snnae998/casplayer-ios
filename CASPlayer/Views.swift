@@ -609,6 +609,7 @@ struct SeriesDetailView: View {
         }
         .task { await load() }
         .onDisappear { cleanupPlayingFileIfEnabled() }
+        .modifier(HideTabBar())
         .confirmationDialog("选择来源", isPresented: $showSourcePicker, titleVisibility: .visible) {
             ForEach(sourceChoices) { ep in
                 Button(ep.label.isEmpty ? ep.name : ep.label) {
@@ -651,13 +652,15 @@ struct SeriesDetailView: View {
                     if let overview = meta.overview {
                         Text(overview)
                             .font(.subheadline)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 24)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
                     }
                     episodeSections
                 }
             }
-            .padding(.bottom, 28)
+            .padding(.bottom, 90)
         }
         .ignoresSafeArea(edges: playURL == nil ? .top : [])
     }
@@ -665,7 +668,7 @@ struct SeriesDetailView: View {
     /// 沉浸式头图：全幅铺到顶、约半屏高、底部渐变淡入页面背景；
     /// 无 backdrop 时海报模糊放大做氛围底 + 居中清晰海报，避免硬裁人脸。
     private func header(width: CGFloat) -> some View {
-        let height = width * 1.08
+        let height = width * 1.18
         return ZStack(alignment: .top) {
             ZStack(alignment: .bottom) {
                 // 稳定占位：海报模糊全幅打底（不显示中间卡），背景图预加载完淡入覆盖，布局不变不跳变。
@@ -717,22 +720,38 @@ struct SeriesDetailView: View {
         .buttonStyle(.plain)
     }
 
-    /// 居中信息：剧名 / 季集 / 时长·日期·分级·画质 / 类型，缺失隐藏。
+    /// Infuse 式信息区：集标题行 / 时长·日期·分级框·画质 / 类型，缺失隐藏不编造。
     private var infoBlock: some View {
-        VStack(spacing: 6) {
-            Text(meta.title.isEmpty ? item.title : meta.title)
-                .font(.title.bold())
-                .multilineTextAlignment(.center)
+        VStack(spacing: 8) {
             if let target = continueTarget {
-                Text(episodeShort(target))
-                    .font(.headline).foregroundStyle(.secondary)
+                Text(episodeLine(target))
+                    .font(.headline).multilineTextAlignment(.center)
+            } else {
+                Text(meta.title.isEmpty ? item.title : meta.title)
+                    .font(.title2.bold()).multilineTextAlignment(.center)
             }
-            if !metaLine.isEmpty {
-                Text(metaLine).font(.subheadline).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+            HStack(spacing: 12) {
+                if let r = continueTarget?.runtime ?? meta.runtime {
+                    Text("\(r)分钟")
+                }
+                if let air = continueTarget?.airDate {
+                    Text(formatAirDate(air))
+                } else if let y = meta.year {
+                    Text(y)
+                }
+                if let rating = meta.rating, !rating.isEmpty {
+                    Text(rating)
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary, lineWidth: 1))
+                }
+                if let q = continueTarget.flatMap({ qualityText($0) }) {
+                    Text(q)
+                }
             }
+            .font(.subheadline).foregroundStyle(.secondary)
             if !meta.genres.isEmpty {
-                Text(meta.genres.joined(separator: " · "))
+                Text(meta.genres.joined(separator: "  "))
                     .font(.subheadline).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
@@ -740,15 +759,18 @@ struct SeriesDetailView: View {
         .padding(.top, -6)
     }
 
-    private var metaLine: String {
+    private func episodeLine(_ ep: EpisodeEntry) -> String {
         var parts: [String] = []
-        if let r = meta.runtime { parts.append("\(r) 分钟") }
-        if let y = meta.year { parts.append(y) }
-        if let rating = meta.rating { parts.append("★ \(rating)") }
-        if let q = continueTarget.flatMap({ qualityText($0) }) { parts.append(q) }
-        if let cat = meta.category { parts.append(cat) }
-        if let c = meta.episodeCount { parts.append("共 \(c) 集") }
-        return parts.joined(separator: " · ")
+        if let season = ep.season { parts.append("第 \(season) 季") }
+        if let episode = ep.episode { parts.append(String(format: "第 %02d 集", episode)) }
+        if let title = ep.episodeTitle, !title.isEmpty { parts.append(title) }
+        return parts.isEmpty ? episodeShort(ep) : parts.joined(separator: " · ")
+    }
+
+    private func formatAirDate(_ raw: String) -> String {
+        let parts = raw.split(separator: "-")
+        guard parts.count == 3, let m = Int(parts[1]), let d = Int(parts[2]) else { return raw }
+        return "\(parts[0])年\(m)月\(d)日"
     }
 
     private func qualityText(_ ep: EpisodeEntry) -> String? {
@@ -770,7 +792,7 @@ struct SeriesDetailView: View {
         let label: String = {
             if let playing { return "正在播放 \(episodeShort(playing))" }
             if let record, let target, record.current > 10 {
-                return "继续播放 \(formatTime(record.current))"
+                return "继续 \(formatTime(record.current))"
             }
             if let target { return "播放 \(episodeShort(target))" }
             return "播放"
@@ -781,7 +803,8 @@ struct SeriesDetailView: View {
             Label(preparingId != nil ? "准备中…" : label,
                   systemImage: playing != nil ? "speaker.wave.2.fill" : "play.fill")
                 .font(.headline)
-                .padding(.horizontal, 30).padding(.vertical, 13)
+                .frame(maxWidth: 320)
+                .padding(.vertical, 14)
                 .background(Color.blue, in: Capsule())
                 .foregroundStyle(.white)
         }
@@ -847,8 +870,12 @@ struct SeriesDetailView: View {
         return VStack(alignment: .leading, spacing: 18) {
             ForEach(seasons.keys.sorted(), id: \.self) { season in
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("第\(season)季").font(.title3.bold())
-                        .padding(.horizontal, 16)
+                    HStack {
+                        Text("第 \(season) 季 ⌄").font(.title3.weight(.medium)).foregroundStyle(Color.blue)
+                        Spacer()
+                        Text("更多").font(.subheadline).foregroundStyle(Color.blue)
+                    }
+                    .padding(.horizontal, 16)
                     ScrollViewReader { proxy in
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(alignment: .top, spacing: 14) {
@@ -1006,6 +1033,10 @@ struct SeriesDetailView: View {
         guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: []) else { return }
         let backdropEnabled = UserDefaults.standard.object(forKey: "tmdb_backdrop") as? Bool ?? true
         if backdropEnabled, meta.backdropURL == nil { meta.backdropURL = extra.backdropURL }
+        if !extra.genres.isEmpty { meta.genres = extra.genres }
+        if meta.overview == nil { meta.overview = extra.overview }
+        if meta.rating == nil { meta.rating = extra.rating }
+        if meta.runtime == nil { meta.runtime = extra.runtime }
         if backdropEnabled, let backdrop = meta.backdropURL { await preloadBackdrop(backdrop) }
     }
 
@@ -1553,5 +1584,16 @@ struct TMDBKeyEditView: View {
         }
         .navigationTitle("TMDB API Key")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 详情页隐藏底部页签（iOS 16+），iOS 15 靠底部留白避免遮挡集卡。
+struct HideTabBar: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.toolbar(.hidden, for: .tabBar)
+        } else {
+            content
+        }
     }
 }
