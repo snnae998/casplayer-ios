@@ -1142,14 +1142,16 @@ struct SettingsView: View {
                     NavigationLink {
                         Cloud189EditView(state: state, cloudUser: $cloudUser)
                     } label: {
-                        navRow("cloud.fill", .blue, "云盘账号与密码", cloudStatus)
+                        navRow("cloud.fill", .blue, "云盘账号", cloudStatus)
                     }
+                    .buttonStyle(.plain)
                     divider
                     NavigationLink {
                         RestoreFolderEditView(restoreFolder: $restoreFolder)
                     } label: {
                         navRow("folder.fill", Color(red:0.35,green:0.42,blue:0.52), "还原文件夹", restoreFolder, capsuleValue: true)
                     }
+                    .buttonStyle(.plain)
                 }
 
                 section("媒体信息 (TMDB)", footer: "自动获取影片集剧照与详情页背景") {
@@ -1158,6 +1160,7 @@ struct SettingsView: View {
                     } label: {
                         navRow("film.fill", .purple, "TMDB API Key", hasTMDBKey ? "已保存" : "未填写")
                     }
+                    .buttonStyle(.plain)
                     divider
                     toggleRow("photo.fill", .red, "详情页背景图", $tmdbBackdrop)
                 }
@@ -1297,14 +1300,24 @@ struct SettingsView: View {
                         capsuleValue: Bool = false) -> some View {
         HStack(spacing: 12) {
             icon(iconName, color)
-            Text(title).foregroundStyle(.primary)
-            Spacer()
+            Text(title)
+                .foregroundColor(Color(uiColor: .label))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
+            Spacer(minLength: 8)
             if capsuleValue {
-                Text(value).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
+                Text(value).font(.subheadline)
+                    .foregroundColor(Color(uiColor: .label))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .padding(.horizontal, 10).padding(.vertical, 4)
                     .background(Color.secondary.opacity(0.12), in: Capsule())
             } else {
-                Text(value).foregroundStyle(.secondary).lineLimit(1)
+                Text(value)
+                    .foregroundColor(Color(uiColor: .secondaryLabel))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
             chevron
         }
@@ -1424,7 +1437,7 @@ struct Cloud189EditView: View {
                 Section { Text(message).font(.footnote) }
             }
         }
-        .navigationTitle("云盘账号与密码")
+        .navigationTitle("云盘账号")
         .navigationBarTitleDisplayMode(.inline)
         .task { user = Keychain.get("cloud189_user") ?? "" }
     }
