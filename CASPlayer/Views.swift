@@ -1615,8 +1615,8 @@ struct SettingsView: View {
     }
 
     private var cloudStatus: String {
-        guard state.hasCloud189 else { return "未保存" }
-        return cloudUser.isEmpty ? "已保存" : "已保存 · \(maskAccount(cloudUser))"
+        // 设置主页只露状态，不带账号（打码号也不带）
+        state.hasCloud189 ? "已保存" : "未保存"
     }
 
     private func reload() async {
@@ -1812,10 +1812,12 @@ struct PoolAccountView: View {
 }
 
 /// 天翼账号密码填写（二级页）。
+/// 已保存时默认只露打码账号（隐中间、只露头尾），点「编辑账号」才明文填写。
 struct Cloud189EditView: View {
     @ObservedObject var state: AppState
     @Binding var cloudUser: String
-    @Environment(\.dismiss) private var dismiss
+    @State private var savedUser = Keychain.get("cloud189_user") ?? ""
+    @State private var editing = (Keychain.get("cloud189_user") ?? "").isEmpty
     @State private var user = ""
     @State private var password = ""
     @State private var message: String?
@@ -1823,35 +1825,70 @@ struct Cloud189EditView: View {
     var body: some View {
         Form {
             Section {
-                TextField(state.hasCloud189 ? "更换账号（手机号/账号）" : "手机号/账号", text: $user)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.asciiCapable)
-                SecureField(state.hasCloud189 ? "更换密码" : "密码", text: $password)
+                if editing {
+                    TextField("手机号/账号", text: $user)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.asciiCapable)
+                    SecureField(savedUser.isEmpty ? "密码" : "更换密码", text: $password)
+                } else {
+                    HStack {
+                        Text("账号")
+                        Spacer()
+                        Text(maskAccount(savedUser)).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("密码")
+                        Spacer()
+                        Text("已保存").foregroundStyle(.secondary)
+                    }
+                }
             } header: {
                 Text("天翼云盘")
             } footer: {
                 Text("播放时秒传还原到个人云文件夹再取直链。账号密码只存在这台手机的 Keychain 里。")
             }
             Section {
-                Button(state.hasCloud189 ? "更新保存" : "保存到本机") {
-                    Task {
-                        let name = user.trimmingCharacters(in: .whitespaces)
-                        await Cloud189.shared.saveCredentials(user: name, password: password)
-                        cloudUser = name
+                if editing {
+                    Button(savedUser.isEmpty ? "保存到本机" : "更新保存") {
+                        Task {
+                            let name = user.trimmingCharacters(in: .whitespaces)
+                            await Cloud189.shared.saveCredentials(user: name, password: password)
+                            cloudUser = name
+                            savedUser = name
+                            user = ""
+                            password = ""
+                            editing = false
+                            message = "已保存"
+                            await state.refresh()
+                            Task { await Cloud189.shared.precreateRestoreFolder() }
+                        }
+                    }
+                    .disabled(user.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+                    if !savedUser.isEmpty {
+                        Button("取消编辑") {
+                            user = ""
+                            password = ""
+                            editing = false
+                        }
+                    }
+                } else {
+                    Button("编辑账号") {
+                        user = savedUser
                         password = ""
-                        await state.refresh()
-                        Task { await Cloud189.shared.precreateRestoreFolder() }
-                        dismiss()
+                        message = nil
+                        editing = true
                     }
                 }
-                .disabled(user.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
-                if state.hasCloud189 {
+                if !savedUser.isEmpty {
                     Button("清除天翼账号", role: .destructive) {
                         Task {
                             await Cloud189.shared.clearCredentials()
                             cloudUser = ""
+                            savedUser = ""
                             user = ""
+                            password = ""
+                            editing = true
                             message = "天翼账号已清除"
                             await state.refresh()
                         }
@@ -1864,7 +1901,12 @@ struct Cloud189EditView: View {
         }
         .navigationTitle("云盘账号")
         .navigationBarTitleDisplayMode(.inline)
-        .task { user = Keychain.get("cloud189_user") ?? "" }
+        .task {
+            savedUser = Keychain.get("cloud189_user") ?? ""
+            editing = savedUser.isEmpty
+            user = ""
+            password = ""
+        }
     }
 }
 
