@@ -39,6 +39,7 @@ struct CASPlayerApp: App {
                                    diskCapacity: 200 * 1024 * 1024)
         // 启动清超过保留时长的过期还原文件（iOS无后台定时，打开时触发）
         Task { _ = await Cloud189.shared.runCleanupOnce() }
+        ImageDiskCache.prune()
     }
     var body: some Scene {
         WindowGroup {

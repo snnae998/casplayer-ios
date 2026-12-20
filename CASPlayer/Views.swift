@@ -84,7 +84,7 @@ struct PosterCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .topTrailing) {
-                AsyncImage(url: item.posterURL) { image in
+                CachedAsyncImage(url: item.posterURL) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
                     ZStack {
@@ -451,7 +451,7 @@ struct CatalogView: View {
                 ForEach(items) { item in
                     NavigationLink(destination: SeriesDetailView(item: item)) {
                         VStack(alignment: .leading, spacing: 6) {
-                            AsyncImage(url: item.posterURL) { image in
+                            CachedAsyncImage(url: item.posterURL) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: {
                                 ZStack {
@@ -960,7 +960,7 @@ struct SeriesDetailView: View {
             .init(color: .clear, location: 1.0),
         ], startPoint: .top, endPoint: .bottom)
         return ZStack(alignment: .top) {
-            AsyncImage(url: meta.posterURL ?? item.posterURL) { image in
+            CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
                 image.resizable().scaledToFill()
             } placeholder: { Color.secondary.opacity(0.2) }
             .frame(width: width, height: height)
@@ -1261,7 +1261,7 @@ struct SeriesDetailView: View {
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .bottomLeading) {
-                    AsyncImage(url: still) { image in
+                    CachedAsyncImage(url: still) { image in
                         image.resizable().scaledToFill()
                     } placeholder: {
                         ZStack {
@@ -1365,8 +1365,7 @@ struct SeriesDetailView: View {
     /// 背景图先下载解码完再淡入，避免 AsyncImage 占位到成图跳变。
     private func preloadBackdrop(_ url: URL) async {
         guard backdropImage == nil,
-              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)),
-              let image = UIImage(data: data) else { return }
+              let image = await ImageDiskCache.image(for: url) else { return }
         withAnimation(.easeInOut(duration: 0.45)) { backdropImage = image }
     }
 
@@ -2224,7 +2223,7 @@ struct SeasonEpisodeListView: View {
         } label: {
             HStack(alignment: .top, spacing: 14) {
                 ZStack(alignment: .bottomLeading) {
-                    AsyncImage(url: ep.stillURL ?? fallbackStillURL) { image in
+                    CachedAsyncImage(url: ep.stillURL ?? fallbackStillURL) { image in
                         image.resizable().scaledToFill()
                     } placeholder: {
                         ZStack {
