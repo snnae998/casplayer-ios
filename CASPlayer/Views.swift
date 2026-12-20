@@ -425,6 +425,8 @@ struct CatalogView: View {
     @State private var searching = false
     @State private var totalCount: Int?
     @State private var cancelRetries = 0
+    @State private var rawSeenCount = 0
+    @State private var catalogPageSize = 0
 
     private let columns = [GridItem(.adaptive(minimum: 108), spacing: 14)]
 
@@ -485,8 +487,7 @@ struct CatalogView: View {
                 .padding()
             } else if !items.isEmpty && !searching {
                 // 加载计数：真机可直接核对片源是否加全
-                Text(totalCount.map { "已加载 \(items.count) 部 · 片池共 \($0) 部（含无源条目）" }
-                     ?? "已加载 \(items.count) 部")
+                Text(reconcileText)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.bottom)
@@ -500,11 +501,25 @@ struct CatalogView: View {
             searching = false
             totalCount = nil
             cancelRetries = 0
+            rawSeenCount = 0
+            catalogPageSize = 0
             await loadNext()
         }
         .task(id: state.authorized) {
             if state.authorized && items.isEmpty { await loadNext() }
         }
+    }
+
+    /// 底部对账：已加载 + 过滤无源 = 已见原始条目；与 total 的差额明示
+    private var reconcileText: String {
+        let filtered = max(rawSeenCount - items.count, 0)
+        guard let total = totalCount, total > 0 else {
+            return "已加载 \(items.count) 部 · 过滤无源 \(filtered) 部"
+        }
+        let missing = total - rawSeenCount
+        return missing > 0
+            ? "已加载 \(items.count) 部 · 过滤无源 \(filtered) 部 · 片池共 \(total) 部 · 还差 \(missing) 部未拉到，下拉刷新重试"
+            : "已加载 \(items.count) 部 · 过滤无源 \(filtered) 部 · 片池共 \(total) 部"
     }
 
     /// 全量加载：逐页拉完整个片池，不再靠滑到底部触发分页。
@@ -523,14 +538,18 @@ struct CatalogView: View {
             var lastSignature: String?
             var seenRawIds = Set(items.map(\.id))
             var noFreshPages = 0
-            for _ in 0..<30 {
+            for _ in 0..<60 {
                 guard hasMore else { break }
-                let result = try await CasPool.shared.catalog(page: page)
+                let offset = catalogPageSize > 0 ? (page - 1) * catalogPageSize : 0
+                let result = try await CasPool.shared.catalog(page: page, offset: offset)
                 let known = Set(items.map(\.id))
                 let fresh = result.items.filter { !known.contains($0.id) }
                 items += fresh
                 hasMore = result.hasMore
                 if let total = result.total { totalCount = total }
+                if catalogPageSize == 0, result.rawCount > 0 {
+                    catalogPageSize = result.rawCount
+                }
                 page += 1
                 cancelRetries = 0
                 if result.rawCount == 0 { hasMore = false; break }
@@ -540,17 +559,18 @@ struct CatalogView: View {
                 }
                 lastSignature = signature
                 seenRawIds.formUnion(result.rawIds)
+                rawSeenCount = max(rawSeenCount, seenRawIds.count)
                 if let total = totalCount, total > 0, seenRawIds.count >= total {
                     hasMore = false; break
                 }
                 if fresh.isEmpty {
                     noFreshPages += 1
-                    if noFreshPages >= 2 { hasMore = false; break }
+                    if noFreshPages >= 5 { hasMore = false; break }
                 } else {
                     noFreshPages = 0
                 }
             }
-            if hasMore { hasMore = false }  // 达到 30 页上限也停，不再续拉
+            if hasMore { hasMore = false }  // 达到页数上限也停，不再续拉
             errorText = nil
         } catch {
             // 取消不是错误：.task(id:) 切 id / 切标签页都会取消在途加载。
