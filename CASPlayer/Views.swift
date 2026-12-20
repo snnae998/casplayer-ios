@@ -1079,6 +1079,7 @@ struct SeriesDetailView: View {
         guard UserDefaults.standard.bool(forKey: "cleanup_after_play"), let file = playingFile else { return }
         playingFile = nil
         Task {
+            await Cloud189.shared.setPlayingFileId(nil)
             do {
                 try await Cloud189.shared.deleteRestored(fileId: file.fileId, fileName: file.fileName, folderId: file.folderId)
             } catch {
@@ -1139,6 +1140,7 @@ struct SeriesDetailView: View {
             startTime = (record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0
             playURL = restored.url
             playingFile = restored
+            Task { await Cloud189.shared.setPlayingFileId(restored.fileId) }
             if let notice = restored.notice { errorText = notice }
             // 播放器顶部标题显示剧名+集号，不用 cas.name（池子给的是 UUID 文件名）
             let seriesTitle = meta.title.isEmpty ? item.title : meta.title
@@ -1231,6 +1233,7 @@ struct SettingsView: View {
     @AppStorage("subtitle_default") private var subtitleDefault = true
     @AppStorage("cleanup_after_play") private var cleanupAfterPlay = false
     @AppStorage("tmdb_backdrop") private var tmdbBackdrop = true
+    @State private var sweepStatus = ""
 
     var body: some View {
         ScrollView {
@@ -1269,7 +1272,7 @@ struct SettingsView: View {
                     toggleRow("photo.fill", .red, "详情页背景图", $tmdbBackdrop)
                 }
 
-                section("播放设置") {
+                section("播放设置", footer: sweepStatus.isEmpty ? nil : sweepStatus) {
                     toggleRow("forward.end.fill", Color(red:0.05,green:0.65,blue:0.55), "自动播放下一集", $autoNext)
                     divider
                     toggleRow("captions.bubble.fill", Color(red:0.05,green:0.65,blue:0.55), "字幕默认开启", $subtitleDefault)
@@ -1291,7 +1294,14 @@ struct SettingsView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
-        .onAppear { Task { await reload() } }
+        .onAppear {
+            Task {
+                await reload()
+                // 进设置清扫残留（开关开时），结果显示在播放设置组脚注
+                let summary = await Cloud189.shared.sweepRestoreFolder()
+                if !summary.isEmpty { sweepStatus = summary }
+            }
+        }
     }
 
     private var cloudStatus: String {
