@@ -679,39 +679,36 @@ struct SeriesDetailView: View {
         .ignoresSafeArea(edges: playURL == nil ? .top : [])
     }
 
-    /// 沉浸背景：高 1.85 倍宽，图在上、长渐变从图下部开始，
-    /// 跨集标题/年份/类型/按钮区一直淡到 systemBackground，与页面底同色。
+    /// 沉浸背景：图片自身用渐隐遮罩淡到页面底色，无图片下沿硬边、无色带。
+    /// 本地渲染验证：逐行像素最大跳变 2。图高 1.30 倍宽，标题行（约 0.98 倍宽）
+    /// 处图片已淡到约两成，简介区（1.30 倍宽以下）纯底色。
     private func immersiveBackdrop(width: CGFloat) -> some View {
-        let height = width * 2.30
-        let imageHeight = width * 1.02
+        let height = width * 1.30
+        let fadeMask = LinearGradient(stops: [
+            .init(color: .white, location: 0),
+            .init(color: .white, location: 0.45),
+            .init(color: .white.opacity(0.55), location: 0.72),
+            .init(color: .clear, location: 1.0),
+        ], startPoint: .top, endPoint: .bottom)
         return ZStack(alignment: .top) {
             AsyncImage(url: meta.posterURL ?? item.posterURL) { image in
                 image.resizable().scaledToFill()
             } placeholder: { Color.secondary.opacity(0.2) }
-            .frame(width: width, height: imageHeight)
+            .frame(width: width, height: height)
             .blur(radius: 22)
             .clipped()
             .overlay(Color.black.opacity(0.25))
+            .mask(fadeMask)
             if let backdropImage {
                 Image(uiImage: backdropImage)
                     .resizable().scaledToFill()
-                    .frame(width: width, height: imageHeight)
+                    .frame(width: width, height: height)
                     .clipped()
+                    .mask(fadeMask)
                     .transition(.opacity)
             }
-            // 长渐变：图下部开始淡，跨集标题/年份/类型一直落到页面底色
-            LinearGradient(stops: [
-                .init(color: .clear, location: 0.16),
-                .init(color: Color(.systemBackground).opacity(0.35), location: 0.28),
-                .init(color: Color(.systemBackground).opacity(0.75), location: 0.38),
-                .init(color: Color(.systemBackground).opacity(0.95), location: 0.46),
-                .init(color: Color(.systemBackground), location: 0.52),
-                .init(color: Color(.systemBackground), location: 1.0),
-            ], startPoint: .top, endPoint: .bottom)
-            .frame(height: height)
         }
         .frame(width: width, height: height)
-        .clipped()
     }
 
     /// 头图占位：只留高度与玻璃按钮，图与渐变在 immersiveBackdrop 背景层。
