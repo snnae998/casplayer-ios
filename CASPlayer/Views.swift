@@ -626,7 +626,7 @@ struct SeriesDetailView: View {
             VStack(alignment: .center, spacing: 14) {
                 if playURL == nil {
                     header(width: width)
-                    infoBlock.padding(.horizontal, 24)
+                    infoBlock.padding(.horizontal, 24).padding(.top, -42)
                 }
                 if let errorText {
                     Text(errorText).foregroundStyle(.red)
@@ -683,10 +683,14 @@ struct SeriesDetailView: View {
                         .clipped()
                         .transition(.opacity)
                 }
-                LinearGradient(colors: [.clear, Color(.systemBackground)],
-                               startPoint: .init(x: 0.5, y: 0.55),
-                               endPoint: .bottom)
-                .frame(height: height * 0.55)
+                // 长渐变融入底色：中段开始淡、底部完全落到页面背景，无硬线
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0.38),
+                    .init(color: Color(.systemBackground).opacity(0.55), location: 0.68),
+                    .init(color: Color(.systemBackground).opacity(0.92), location: 0.88),
+                    .init(color: Color(.systemBackground), location: 1.0),
+                ], startPoint: .top, endPoint: .bottom)
+                .frame(height: height)
             }
             HStack {
                 glassButton("chevron.left") { dismiss() }
