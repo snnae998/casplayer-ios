@@ -965,16 +965,28 @@ struct SeriesDetailView: View {
             errorText = "这条目没有 tmdb_id，无法打开详情"
             return
         }
+        // 骨架先出：用海报墙已有标题/海报/年份/集数立即渲染，不等接口
+        if meta.title.isEmpty {
+            meta.title = item.title
+            meta.posterURL = item.posterURL
+            meta.year = item.year
+            meta.episodeCount = item.episodeCount
+        }
+        // TMDB 背景与详情接口并行，不串行等待
+        let tmdbTask = Task { await enrichFromTMDB(tmdbId: tmdbId) }
         do {
             let detail = try await CasPool.shared.seriesDetail(tmdbId: tmdbId)
+            let backdrop = meta.backdropURL
             meta = detail.meta
+            if meta.backdropURL == nil { meta.backdropURL = backdrop }
             episodes = detail.episodes
             debugKeys = detail.debugKeys
-            // 已有元数据/集列表先显示，不等 TMDB 补图转圈
             loading = false
-            if let backdrop = meta.backdropURL { await preloadBackdrop(backdrop) }
-            await enrichFromTMDB(tmdbId: tmdbId)
+            if let b = meta.backdropURL { Task { await preloadBackdrop(b) } }
+            _ = await tmdbTask.value
+            await enrichEpisodesFromTMDB(tmdbId: tmdbId)
         } catch {
+            tmdbTask.cancel()
             errorText = error.localizedDescription
             loading = false
         }
@@ -983,7 +995,7 @@ struct SeriesDetailView: View {
     /// 背景图先下载解码完再淡入，避免 AsyncImage 占位到成图跳变。
     private func preloadBackdrop(_ url: URL) async {
         guard backdropImage == nil,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)),
               let image = UIImage(data: data) else { return }
         withAnimation(.easeInOut(duration: 0.45)) { backdropImage = image }
     }
@@ -991,11 +1003,16 @@ struct SeriesDetailView: View {
     /// 填了 TMDB Key 才请求：补 backdrop（池子不给）与集剧照/集标题/集简介。
     private func enrichFromTMDB(tmdbId: Int) async {
         guard TMDB.apiKey != nil else { return }
-        let seasons = episodes.compactMap(\.season)
-        guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: seasons) else { return }
+        guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: []) else { return }
         let backdropEnabled = UserDefaults.standard.object(forKey: "tmdb_backdrop") as? Bool ?? true
         if backdropEnabled, meta.backdropURL == nil { meta.backdropURL = extra.backdropURL }
         if backdropEnabled, let backdrop = meta.backdropURL { await preloadBackdrop(backdrop) }
+    }
+
+    private func enrichEpisodesFromTMDB(tmdbId: Int) async {
+        guard TMDB.apiKey != nil, !episodes.isEmpty else { return }
+        let seasons = episodes.compactMap(\.season)
+        guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: seasons) else { return }
         episodes = episodes.map { ep in
             var ep = ep
             if let season = ep.season, let episode = ep.episode,
