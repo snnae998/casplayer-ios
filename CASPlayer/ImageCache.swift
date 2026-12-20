@@ -53,7 +53,7 @@ enum ImageDiskCache {
                 store(img, key: k)
                 return img
             }
-            guard let (data, response) = try? await URLSession.shared.data(for: url),
+            guard let (data, response) = try? await URLSession.shared.data(from: url),
                   (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
                   let img = UIImage(data: data) else { return nil }
             try? data.write(to: file, options: .atomic)
