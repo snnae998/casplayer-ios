@@ -8,6 +8,7 @@ struct PlayerView: UIViewControllerRepresentable {
     var onProgress: ((TimeInterval, TimeInterval) -> Void)? = nil
     var onEnded: (() -> Void)? = nil
     var onError: (() -> Void)? = nil
+    var onTap: (() -> Void)? = nil
 
     func makeUIViewController(context: Context) -> KSPlayerViewController {
         let vc = KSPlayerViewController()
@@ -17,6 +18,7 @@ struct PlayerView: UIViewControllerRepresentable {
         vc.onProgress = onProgress
         vc.onEnded = onEnded
         vc.onError = onError
+        vc.onTap = onTap
         return vc
     }
 
@@ -24,6 +26,7 @@ struct PlayerView: UIViewControllerRepresentable {
         uiViewController.onProgress = onProgress
         uiViewController.onEnded = onEnded
         uiViewController.onError = onError
+        uiViewController.onTap = onTap
         if uiViewController.mediaURL != url {
             uiViewController.startTime = startTime
             uiViewController.load(url: url, title: title)
@@ -31,13 +34,15 @@ struct PlayerView: UIViewControllerRepresentable {
     }
 }
 
-final class KSPlayerViewController: UIViewController {
+final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegate {
     var mediaURL: URL?
     var mediaTitle: String = ""
     var startTime: TimeInterval = 0
     var onProgress: ((TimeInterval, TimeInterval) -> Void)?
     var onEnded: (() -> Void)?
     var onError: (() -> Void)?
+    /// 点画面回调：上层浮层按键（上一集/下一集/选集/关闭）随控制栏一起显隐。
+    var onTap: (() -> Void)?
 
     private let playerView = ProgressPlayerView()
 
@@ -61,7 +66,25 @@ final class KSPlayerViewController: UIViewController {
         playerView.onProgress = { [weak self] current, total in self?.onProgress?(current, total) }
         playerView.onEnded = { [weak self] in self?.onEnded?() }
         playerView.onError = { [weak self] in self?.onError?() }
+
+        // 与 KSPlayer 自身点按切换控制栏并行监听，不拦截其手势/控件
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        view.addGestureRecognizer(tap)
+
         if let mediaURL { load(url: mediaURL, title: mediaTitle) }
+    }
+
+    @objc private func handleTap() { onTap?() }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldReceive touch: UITouch) -> Bool {
+        // 点 KSPlayer 自己的按钮/进度条不算点画面，不切换浮层
+        !(touch.view is UIControl)
     }
 
     func load(url: URL, title: String) {

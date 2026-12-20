@@ -579,6 +579,32 @@ struct SeriesDetailView: View {
     @State private var playerNotice: String?
     @State private var showEpisodeList = false
     @State private var playerSourceChoices: [EpisodeEntry] = []
+    /// 浮层按键（上一集/下一集/选集/关闭）随控制栏显隐：播放几秒自动全隐，点画面唤出/收起。
+    @State private var playerControlsVisible = true
+    @State private var hideControlsTask: Task<Void, Never>?
+
+    private func showPlayerControls() {
+        withAnimation(.easeInOut(duration: 0.25)) { playerControlsVisible = true }
+        scheduleHidePlayerControls()
+    }
+
+    private func scheduleHidePlayerControls() {
+        hideControlsTask?.cancel()
+        hideControlsTask = Task {
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled, !showEpisodeList else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { playerControlsVisible = false }
+        }
+    }
+
+    private func togglePlayerControls() {
+        if playerControlsVisible {
+            hideControlsTask?.cancel()
+            withAnimation(.easeInOut(duration: 0.25)) { playerControlsVisible = false }
+        } else {
+            showPlayerControls()
+        }
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -608,7 +634,8 @@ struct SeriesDetailView: View {
                                    }
                                },
                                onEnded: { playNextIfEnabled() },
-                               onError: { reconnectAfterLinkError() })
+                               onError: { reconnectAfterLinkError() },
+                               onTap: { togglePlayerControls() })
                     .ignoresSafeArea()
                 }
                 HStack {
@@ -619,14 +646,20 @@ struct SeriesDetailView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 72)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .opacity(playerControlsVisible ? 1 : 0)
+                .allowsHitTesting(playerControlsVisible)
                 HStack(spacing: 12) {
                     glassButton("list.bullet") {
                         playerSourceChoices = []
+                        hideControlsTask?.cancel()
                         withAnimation(.easeInOut(duration: 0.2)) { showEpisodeList.toggle() }
+                        if !showEpisodeList { scheduleHidePlayerControls() }
                     }
                     glassButton("xmark") { closePlayer() }
                 }
                 .padding(.trailing, 20).padding(.top, 16)
+                .opacity(playerControlsVisible ? 1 : 0)
+                .allowsHitTesting(playerControlsVisible)
                 if showEpisodeList {
                     playerEpisodeList
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
@@ -644,7 +677,8 @@ struct SeriesDetailView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .onAppear { Orientation.landscape() }
+            .onAppear { Orientation.landscape(); showPlayerControls() }
+            .onChange(of: playURL) { _ in showPlayerControls() }
         }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
