@@ -1,5 +1,6 @@
 import SwiftUI
 import KSPlayer
+import KSPlayerUI
 
 struct PlayerView: UIViewControllerRepresentable {
     let url: URL
