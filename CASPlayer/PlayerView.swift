@@ -1,6 +1,5 @@
 import SwiftUI
 import KSPlayer
-import KSPlayerUI
 
 struct PlayerView: UIViewControllerRepresentable {
     let url: URL
@@ -32,10 +31,7 @@ final class KSPlayerViewController: UIViewController {
         title = mediaTitle
 
         // FFmpeg 拆包 + VideoToolbox 硬解为主内核（MKV/H.265/HDR/杜比视界）
-        KSOptions.firstPlayerType = KSMEPlayer.self
-        KSOptions.secondPlayerType = KSAVPlayer.self
         KSOptions.isAutoPlay = true
-        KSOptions.enableHDRSubtitle = true
 
         playerView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(playerView)
@@ -55,8 +51,7 @@ final class KSPlayerViewController: UIViewController {
         self.title = title
 
         let options = KSOptions()
-        options.videoDecodeType = .videotoolbox
-        options.isAutoPlay = true
+        options.hardwareDecode = true
         options.userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
         options.preferredForwardBufferDuration = 3
         options.maxBufferDuration = 30
