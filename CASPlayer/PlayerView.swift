@@ -7,6 +7,7 @@ struct PlayerView: UIViewControllerRepresentable {
     var startTime: TimeInterval = 0
     var onProgress: ((TimeInterval, TimeInterval) -> Void)? = nil
     var onEnded: (() -> Void)? = nil
+    var onError: (() -> Void)? = nil
 
     func makeUIViewController(context: Context) -> KSPlayerViewController {
         let vc = KSPlayerViewController()
@@ -15,12 +16,14 @@ struct PlayerView: UIViewControllerRepresentable {
         vc.startTime = startTime
         vc.onProgress = onProgress
         vc.onEnded = onEnded
+        vc.onError = onError
         return vc
     }
 
     func updateUIViewController(_ uiViewController: KSPlayerViewController, context: Context) {
         uiViewController.onProgress = onProgress
         uiViewController.onEnded = onEnded
+        uiViewController.onError = onError
         if uiViewController.mediaURL != url {
             uiViewController.startTime = startTime
             uiViewController.load(url: url, title: title)
@@ -34,6 +37,7 @@ final class KSPlayerViewController: UIViewController {
     var startTime: TimeInterval = 0
     var onProgress: ((TimeInterval, TimeInterval) -> Void)?
     var onEnded: (() -> Void)?
+    var onError: (() -> Void)?
 
     private let playerView = ProgressPlayerView()
 
@@ -56,6 +60,7 @@ final class KSPlayerViewController: UIViewController {
 
         playerView.onProgress = { [weak self] current, total in self?.onProgress?(current, total) }
         playerView.onEnded = { [weak self] in self?.onEnded?() }
+        playerView.onError = { [weak self] in self?.onError?() }
         if let mediaURL { load(url: mediaURL, title: mediaTitle) }
     }
 
@@ -94,10 +99,13 @@ final class KSPlayerViewController: UIViewController {
 final class ProgressPlayerView: IOSVideoPlayerView {
     var onProgress: ((TimeInterval, TimeInterval) -> Void)?
     var onEnded: (() -> Void)?
+    var onError: (() -> Void)?
 
     override func player(layer: KSPlayerLayer, state: KSPlayerState) {
         super.player(layer: layer, state: state)
         if state == .playedToTheEnd { onEnded?() }
+        // 取链即删后直链若失效（seek 重连/CDN 拒 Range）会进 error，上层自动重新还原取链
+        if state == .error { onError?() }
     }
     private var lastReport: TimeInterval = -10
 
