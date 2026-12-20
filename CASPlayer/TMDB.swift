@@ -37,9 +37,15 @@ enum TMDB {
            let path = tv["backdrop_path"] as? String, !path.isEmpty {
             result.backdropURL = URL(string: "https://image.tmdb.org/t/p/w1280\(path)")
         }
-        for season in Set(seasons).sorted() where season > 0 {
-            guard let json = await get("/3/tv/\(tmdbId)/season/\(season)", key: key),
-                  let eps = json["episodes"] as? [[String: Any]] else { continue }
+        await withTaskGroup(of: (Int, [[String: Any]]?).self) { group in
+            for season in Set(seasons).sorted() where season > 0 {
+                group.addTask {
+                    let json = await get("/3/tv/\(tmdbId)/season/\(season)", key: key)
+                    return (season, json?["episodes"] as? [[String: Any]])
+                }
+            }
+            for await (season, epsOpt) in group {
+            guard let eps = epsOpt else { continue }
             for ep in eps {
                 guard let num = ep["episode_number"] as? Int else { continue }
                 var info = EpisodeInfo()
@@ -51,6 +57,7 @@ enum TMDB {
                     info.overview = overview
                 }
                 result.episodes["\(season)-\(num)"] = info
+            }
             }
         }
         return result
@@ -66,8 +73,9 @@ enum TMDB {
         var req = URLRequest(url: comps.url!)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if isBearer { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
-        req.timeoutInterval = 15
-        guard let (data, resp) = try? await Net.data(for: req),
+        req.timeoutInterval = 10
+        req.cachePolicy = .returnCacheDataElseLoad
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return nil }
