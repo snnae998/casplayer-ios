@@ -1039,13 +1039,22 @@ struct SeriesDetailView: View {
             .clipped()
             .overlay(Color.black.opacity(0.25))
             .mask(fadeMask)
+            // 清晰层完整显示不裁切：横版 backdrop 按宽 fit、竖版海报按高 fit，
+            // 两侧/上下空缺由底层模糊海报填充，人脸不被裁掉一半
             if let backdropImage {
                 Image(uiImage: backdropImage)
-                    .resizable().scaledToFill()
-                    .frame(width: width, height: height)
+                    .resizable().scaledToFit()
+                    .frame(width: width, height: height, alignment: .top)
                     .clipped()
                     .mask(fadeMask)
                     .transition(.opacity)
+            } else {
+                CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
+                    image.resizable().scaledToFit()
+                } placeholder: { Color.clear }
+                .frame(width: width, height: height, alignment: .top)
+                .clipped()
+                .mask(fadeMask)
             }
         }
         .frame(width: width, height: height)
@@ -1084,12 +1093,14 @@ struct SeriesDetailView: View {
     /// Infuse 式信息区：集标题行 / 时长·日期·分级框·画质 / 类型，缺失隐藏不编造。
     private var infoBlock: some View {
         VStack(spacing: 8) {
+            // 主标题永远是剧名；续播集信息作副标题（旧逻辑有续播时主标题
+            // 被集名顶掉，看不出是哪部剧）
+            Text(meta.title.isEmpty ? item.title : meta.title)
+                .font(.title2.bold()).multilineTextAlignment(.center)
             if let target = continueTarget {
                 Text(episodeLine(target))
-                    .font(.headline).multilineTextAlignment(.center)
-            } else {
-                Text(meta.title.isEmpty ? item.title : meta.title)
-                    .font(.title2.bold()).multilineTextAlignment(.center)
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
             HStack(spacing: 12) {
                 if let r = continueTarget?.runtime ?? meta.runtime {
