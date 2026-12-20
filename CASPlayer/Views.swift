@@ -1611,8 +1611,6 @@ struct SettingsView: View {
     @AppStorage("subtitle_default") private var subtitleDefault = true
     @AppStorage("temp_retention_minutes") private var retentionMinutes = 1440
     @AppStorage("recycle_interval_minutes") private var recycleIntervalMinutes = 0
-    @State private var cleaning = false
-    @State private var confirmClearRecycle = false
     @AppStorage("backdrop_source") private var backdropSource = "poster"
     @State private var sweepStatus = ""
 
@@ -1644,54 +1642,20 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                     divider
                     NavigationLink {
-                        RetentionEditView(retentionMinutes: $retentionMinutes)
+                        RestoreCleanupView(retentionMinutes: $retentionMinutes)
                     } label: {
-                        navRow("clock.arrow.circlepath", .orange, "还原文件保留时长",
+                        navRow("clock.arrow.circlepath", .orange, "还原文件清理",
                                RetentionPreference.label(retentionMinutes))
                     }
                     .buttonStyle(.plain)
                     divider
-                    Button {
-                        cleaning = true
-                        Task {
-                            sweepStatus = await Cloud189.shared.sweepRestoreFolder()
-                            cleaning = false
-                        }
-                    } label: {
-                        navRow("trash.fill", .red, "立即清理过期文件",
-                               cleaning ? "正在清理…" : "")
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(cleaning)
-                    divider
                     NavigationLink {
-                        RecycleIntervalEditView(recycleIntervalMinutes: $recycleIntervalMinutes)
+                        RecycleCleanupView(recycleIntervalMinutes: $recycleIntervalMinutes)
                     } label: {
-                        navRow("arrow.triangle.2.circlepath", Color(red:0.35,green:0.42,blue:0.52),
-                               "回收站清理间隔",
+                        navRow("trash.fill", .red, "回收站清理",
                                RetentionPreference.recycleLabel(recycleIntervalMinutes))
                     }
                     .buttonStyle(.plain)
-                    divider
-                    Button {
-                        confirmClearRecycle = true
-                    } label: {
-                        navRow("trash.slash.fill", .red, "立即清空回收站", "")
-                    }
-                    .buttonStyle(.plain)
-                    .confirmationDialog("立即清空回收站？", isPresented: $confirmClearRecycle,
-                                        titleVisibility: .visible) {
-                        Button("永久删除回收站全部文件", role: .destructive) {
-                            cleaning = true
-                            Task {
-                                sweepStatus = await Cloud189.shared.clearRecycleBinNow()
-                                cleaning = false
-                            }
-                        }
-                        Button("取消", role: .cancel) {}
-                    } message: {
-                        Text("将永久删除天翼云盘个人空间回收站内的全部文件（包括手动删除的），不可恢复。与自动清理间隔无关，本次立即执行。")
-                    }
                 }
 
                 section("媒体信息", footer: backdropSource == "tmdb"
@@ -2042,9 +2006,13 @@ struct Cloud189EditView: View {
 }
 
 /// 还原文件夹填写（二级页）。
-/// 还原文件保留时长二级页：选项照安卓 TEMP_RETENTION_OPTIONS，首页不放输入框。
-struct RetentionEditView: View {
+/// 还原文件清理二级页：保留时长选择（照安卓 TEMP_RETENTION_OPTIONS，默认1天）
+/// + 立即清理过期文件 + 清理全部还原文件（红色二次确认）。
+struct RestoreCleanupView: View {
     @Binding var retentionMinutes: Int
+    @State private var working = false
+    @State private var confirmClearAll = false
+    @State private var status = ""
     var body: some View {
         Form {
             Section {
@@ -2064,18 +2032,57 @@ struct RetentionEditView: View {
                         }
                     }
                 }
+            } header: {
+                Text("保留时长")
             } footer: {
-                Text("删掉临时目录里超过保留时长的全部文件（不看文件名），保留期内的不删；删除会进入回收站。保留期内复用播放，不重复秒传、不重复扣天翼上传额度。iOS 无后台定时，打开 App、播放前、播放后或进设置时清理。")
+                Text("删掉还原文件夹里超过保留时长的全部文件（不看文件名），保留期内的不删；删除会进入回收站。保留期内复用播放，不重复秒传、不重复扣天翼上传额度。iOS 无后台定时，打开 App、播放前、播放后或进设置时清理。")
+            }
+            Section {
+                Button {
+                    working = true
+                    Task {
+                        status = await Cloud189.shared.sweepRestoreFolder()
+                        working = false
+                    }
+                } label: {
+                    Text(working ? "正在清理…" : "立即清理过期文件")
+                }
+                .disabled(working)
+                Button(role: .destructive) {
+                    confirmClearAll = true
+                } label: {
+                    Text("清理全部还原文件").foregroundColor(.red)
+                }
+                .disabled(working)
+                .confirmationDialog("清理全部还原文件？", isPresented: $confirmClearAll,
+                                    titleVisibility: .visible) {
+                    Button("全部删进回收站", role: .destructive) {
+                        working = true
+                        Task {
+                            status = await Cloud189.shared.clearAllRestoreFiles()
+                            working = false
+                        }
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("还原文件夹里的全部文件都会删进回收站，不看保留时长；正在播放的保留。之后再播需要重新秒传，会按文件大小扣天翼上传额度。")
+                }
+            } footer: {
+                if !status.isEmpty { Text(status) }
             }
         }
-        .navigationTitle("还原文件保留时长")
+        .navigationTitle("还原文件清理")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-/// 回收站清理间隔二级页：选项照安卓 RECYCLE_INTERVAL_OPTIONS，默认关闭。
-struct RecycleIntervalEditView: View {
+/// 回收站清理二级页：清理间隔选择（照安卓 RECYCLE_INTERVAL_OPTIONS，默认关闭）
+/// + 立即清空回收站（红色二次确认）。
+struct RecycleCleanupView: View {
     @Binding var recycleIntervalMinutes: Int
+    @State private var working = false
+    @State private var confirmClear = false
+    @State private var status = ""
     var body: some View {
         Form {
             Section {
@@ -2095,11 +2102,36 @@ struct RecycleIntervalEditView: View {
                         }
                     }
                 }
+            } header: {
+                Text("清理间隔")
             } footer: {
                 Text("到期后在打开 App、播放前、播放后或进设置时清空个人空间回收站；iOS 无后台定时，不开 App 不清理。")
             }
+            Section {
+                Button(role: .destructive) {
+                    confirmClear = true
+                } label: {
+                    Text(working ? "正在清空…" : "立即清空回收站").foregroundColor(.red)
+                }
+                .disabled(working)
+                .confirmationDialog("立即清空回收站？", isPresented: $confirmClear,
+                                    titleVisibility: .visible) {
+                    Button("永久删除回收站全部文件", role: .destructive) {
+                        working = true
+                        Task {
+                            status = await Cloud189.shared.clearRecycleBinNow()
+                            working = false
+                        }
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("将永久删除天翼云盘个人空间回收站内的全部文件（包括手动删除的），不可恢复。与自动清理间隔无关，本次立即执行。")
+                }
+            } footer: {
+                if !status.isEmpty { Text(status) }
+            }
         }
-        .navigationTitle("回收站清理间隔")
+        .navigationTitle("回收站清理")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

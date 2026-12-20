@@ -421,6 +421,35 @@ actor Cloud189 {
         }
     }
 
+    /// 清理全部还原文件：还原文件夹全部文件删进回收站（不看保留时长），
+    /// 正在播的保留，删成功同步删秒传记录。
+    func clearAllRestoreFiles() async -> String {
+        guard hasCredentials else { return "请先填写天翼账号密码" }
+        do {
+            try await ensureLogin()
+            let (folderId, folderNotice) = try await ensureCasPlayerFolder()
+            guard folderNotice == nil, folderId != "-11" else {
+                return "清理失败：还原文件夹不存在或创建失败，未扫描根目录"
+            }
+            let (_, files) = try await listFolder(folderId)
+            var deleted = 0, failed = 0, kept = 0
+            for (name, info) in files {
+                if info.id == currentPlayingFileId { kept += 1; continue }
+                do {
+                    try await deleteRestored(fileId: info.id, fileName: name, folderId: folderId)
+                    RestoreRecordStore.removeByFileId(info.id)
+                    deleted += 1
+                } catch { failed += 1 }
+            }
+            if deleted == 0 && failed == 0 {
+                return kept > 0 ? "没有可清理的还原文件（正在播放的已保留）" : "还原文件夹里没有文件"
+            }
+            return "已清理 \(deleted) 个还原文件（已移入回收站）\(kept > 0 ? "，正在播放的已保留" : "")\(failed > 0 ? "，失败 \(failed) 个下次重试" : "")"
+        } catch {
+            return "清理失败：\(error.localizedDescription)"
+        }
+    }
+
     /// 立即清空回收站（安卓 clearRecycleNow；咱们接口只达个人空间，家庭空间未接）。
     func clearRecycleBinNow() async -> String {
         guard hasCredentials else { return "请先填写天翼账号密码" }
