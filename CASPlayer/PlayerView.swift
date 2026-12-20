@@ -104,7 +104,7 @@ final class ProgressPlayerView: IOSVideoPlayerView {
     override func player(layer: KSPlayerLayer, state: KSPlayerState) {
         super.player(layer: layer, state: state)
         if state == .playedToTheEnd { onEnded?() }
-        // 取链即删后直链若失效（seek 重连/CDN 拒 Range）会进 error，上层自动重新还原取链
+        // 直链若失效（seek 重连/CDN 拒 Range）会进 error，上层自动重新还原取链
         if state == .error { onError?() }
     }
     private var lastReport: TimeInterval = -10

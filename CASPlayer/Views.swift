@@ -577,6 +577,8 @@ struct SeriesDetailView: View {
 
     @State private var showPlayer = false
     @State private var playerNotice: String?
+    @State private var showEpisodeList = false
+    @State private var playerSourceChoices: [EpisodeEntry] = []
 
     var body: some View {
         GeometryReader { geo in
@@ -589,6 +591,8 @@ struct SeriesDetailView: View {
             cleanupPlayingFileIfEnabled()
             playURL = nil
             playerNotice = nil
+            showEpisodeList = false
+            playerSourceChoices = []
             playingId = nil
             playingEntry = nil
         }) {
@@ -607,8 +611,27 @@ struct SeriesDetailView: View {
                                onError: { reconnectAfterLinkError() })
                     .ignoresSafeArea()
                 }
-                glassButton("xmark") { showPlayer = false }
-                    .padding(.trailing, 20).padding(.top, 16)
+                HStack {
+                    playerAdjacentButton(title: "上一集", icon: "backward.end.fill", offset: -1)
+                    Spacer()
+                    playerAdjacentButton(title: "下一集", icon: "forward.end.fill", offset: 1)
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 72)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                HStack(spacing: 12) {
+                    glassButton("list.bullet") {
+                        playerSourceChoices = []
+                        withAnimation(.easeInOut(duration: 0.2)) { showEpisodeList.toggle() }
+                    }
+                    glassButton("xmark") { showPlayer = false }
+                }
+                .padding(.trailing, 20).padding(.top, 16)
+                if showEpisodeList {
+                    playerEpisodeList
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
                 if let playerNotice {
                     Text(playerNotice)
                         .font(.footnote.weight(.medium))
@@ -616,6 +639,7 @@ struct SeriesDetailView: View {
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(.black.opacity(0.65), in: Capsule())
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.horizontal, 120)
                         .padding(.top, 18)
                         .allowsHitTesting(false)
                 }
@@ -645,6 +669,178 @@ struct SeriesDetailView: View {
             }
             Button("取消", role: .cancel) {}
         }
+    }
+
+    /// 播放器内选集：右侧抽屉列全部集，点集直接跳集不用退出；
+    /// 多来源集先在抽屉内选来源。
+    private var playerEpisodeList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                if playerSourceChoices.isEmpty {
+                    Text("选集").font(.headline)
+                } else {
+                    Button {
+                        playerSourceChoices = []
+                    } label: {
+                        Label("返回选集", systemImage: "chevron.left")
+                            .font(.headline)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showEpisodeList = false }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 32, height: 32)
+                        .background(.white.opacity(0.14), in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, 10)
+
+            if playerSourceChoices.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            ForEach(Array(episodeGroups.enumerated()), id: \.offset) { _, group in
+                                playerEpisodeRow(group)
+                                    .id(group[0].id)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 16)
+                    }
+                    .onAppear {
+                        if let playingId,
+                           let group = episodeGroups.first(where: { $0.contains { $0.id == playingId } }),
+                           let first = group.first {
+                            proxy.scrollTo(first.id, anchor: .center)
+                        }
+                    }
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(playerSourceChoices) { ep in
+                            Button {
+                                selectPlayerEpisode(ep)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: ep.id == playingId ? "speaker.wave.2.fill" : "play.fill")
+                                        .frame(width: 22)
+                                    Text(ep.label.isEmpty ? ep.name : ep.label)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer()
+                                    if preparingId == ep.id { ProgressView().tint(.white) }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 11)
+                                .background(ep.id == playingId ? Color.blue.opacity(0.85) : Color.white.opacity(0.08),
+                                            in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(preparingId != nil)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 16)
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(width: 340)
+        .frame(maxHeight: .infinity)
+        .background(Color.black.opacity(0.88))
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Color.white.opacity(0.16)).frame(width: 0.5)
+        }
+        .ignoresSafeArea()
+    }
+
+    private func playerEpisodeRow(_ group: [EpisodeEntry]) -> some View {
+        let ep = group[0]
+        let isCurrent = group.contains { $0.id == playingId }
+        return Button {
+            if isCurrent {
+                withAnimation(.easeInOut(duration: 0.2)) { showEpisodeList = false }
+            } else if group.count == 1 {
+                selectPlayerEpisode(group[0])
+            } else {
+                playerSourceChoices = group
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: isCurrent ? "speaker.wave.2.fill" : "play.fill")
+                    .frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(episodeShort(ep))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    if let title = ep.episodeTitle, !title.isEmpty {
+                        Text(title)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.72))
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                if group.count > 1 {
+                    Text("\(group.count) 个来源")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.72))
+                }
+                if group.contains(where: { $0.id == preparingId }) {
+                    ProgressView().tint(.white)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(isCurrent ? Color.blue.opacity(0.85) : Color.white.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .disabled(preparingId != nil)
+    }
+
+    private func selectPlayerEpisode(_ ep: EpisodeEntry) {
+        withAnimation(.easeInOut(duration: 0.2)) { showEpisodeList = false }
+        playerSourceChoices = []
+        Task { await play(ep) }
+    }
+
+    private func playerAdjacentButton(title: String, icon: String, offset: Int) -> some View {
+        let target = adjacentEpisode(offset: offset)
+        return Button {
+            if let target { Task { await play(target) } }
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.black.opacity(0.55), in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .disabled(target == nil || preparingId != nil)
+        .opacity(target == nil || preparingId != nil ? 0.35 : 1)
+    }
+
+    /// 上一集/下一集目标：同来源序号优先，与自动下一集一致。
+    private func adjacentEpisode(offset: Int) -> EpisodeEntry? {
+        guard let playingId,
+              let idx = episodeGroups.firstIndex(where: { $0.contains { $0.id == playingId } })
+        else { return nil }
+        let targetIdx = idx + offset
+        guard episodeGroups.indices.contains(targetIdx) else { return nil }
+        let sourceIdx = episodeGroups[idx].firstIndex { $0.id == playingId } ?? 0
+        let targetGroup = episodeGroups[targetIdx]
+        return targetGroup[min(sourceIdx, targetGroup.count - 1)]
     }
 
     private var seriesKey: String { item.tmdbId.map(String.init) ?? item.id }
@@ -1097,7 +1293,7 @@ struct SeriesDetailView: View {
         guard CleanupSwitch.isOn, let file = playingFile else { return }
         playingFile = nil
         Task {
-            await Cloud189.shared.setPlayingFileId(nil)
+            await Cloud189.shared.clearPlayingFileId(ifMatches: file.fileId)
             do {
                 try await Cloud189.shared.deleteRestored(fileId: file.fileId, fileName: file.fileName, folderId: file.folderId)
             } catch {
@@ -1128,28 +1324,26 @@ struct SeriesDetailView: View {
     private func playNextIfEnabled() {
         cleanupPlayingFileIfEnabled()
         let enabled = UserDefaults.standard.object(forKey: "auto_next") as? Bool ?? true
-        guard enabled, let playingId,
-              let idx = episodeGroups.firstIndex(where: { $0.contains { $0.id == playingId } }),
-              idx + 1 < episodeGroups.count else { showPlayer = false; return }
-        let sourceIdx = episodeGroups[idx].firstIndex { $0.id == playingId } ?? 0
-        let nextGroup = episodeGroups[idx + 1]
-        let next = nextGroup[min(sourceIdx, nextGroup.count - 1)]
+        guard enabled, let next = adjacentEpisode(offset: 1) else { showPlayer = false; return }
         Task { await play(next) }
     }
 
-    /// 取链即删后直链断了（seek 重连/CDN 拒 Range）：自动重新还原取链，
-    /// 这次保留文件播完再清；同一集只自动重连一次，防死循环。
+    /// 直链断了（seek 重连/CDN 拒 Range）：自动重新还原取链；
+    /// 同一集只自动重连一次，防死循环。
     private func reconnectAfterLinkError() {
         guard let ep = playingEntry, reconnectedEntryId != ep.id else { return }
         reconnectedEntryId = ep.id
         errorText = "直链中断，正在重新还原取链…"
-        Task { await play(ep, keepFile: true, resumeAt: lastPlayTime) }
+        playerNotice = errorText
+        Task { await play(ep, resumeAt: lastPlayTime, isReconnect: true) }
     }
 
-    private func play(_ ep: EpisodeEntry, keepFile: Bool = false, resumeAt: TimeInterval? = nil) async {
-        if !keepFile { reconnectedEntryId = nil }
+    private func play(_ ep: EpisodeEntry, resumeAt: TimeInterval? = nil, isReconnect: Bool = false) async {
+        if !isReconnect { reconnectedEntryId = nil }
+        let inPlayer = showPlayer
         preparingId = ep.id
         errorText = nil
+        if inPlayer { playerNotice = "正在准备 \(episodeShort(ep))…" }
         defer { preparingId = nil }
         do {
             guard await Cloud189.shared.hasCredentials else {
@@ -1164,35 +1358,16 @@ struct SeriesDetailView: View {
             catch let e as StageError { throw e }
             catch { throw StageError(stage: "天翼秒传还原", underlying: error) }
             if playingFile?.fileId != restored.fileId { cleanupPlayingFileIfEnabled() }
-            // 取链即删（开关开且非重连兜底）：直链已到手，立刻删文件（含清回收站）再播，
-            // 盘里不留文件。删失败不阻断播放：提示 + 记待清理，退出时再清。
-            var deleteNotice: String? = nil
-            var fileKept = true
-            if !keepFile, CleanupSwitch.isOn {
-                do {
-                    try await Cloud189.shared.deleteRestored(
-                        fileId: restored.fileId, fileName: restored.fileName, folderId: restored.folderId)
-                    fileKept = false
-                    playerNotice = "已取链即删，天翼盘里不留文件"
-                } catch {
-                    PendingDeleteStore.add(restored)
-                    deleteNotice = "取链即删失败，文件暂留天翼，退出后自动清理：\(error.localizedDescription)"
-                    playerNotice = deleteNotice
-                }
-            }
+            // 原方案：还原到指定文件夹后取直链播放，文件保留在盘里；
+            // 看完清理开关开时，播完/切集/离开再删。
             let record = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)
             startTime = resumeAt ?? ((record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0)
             playURL = restored.url
             playingEntry = ep
-            if fileKept {
-                playingFile = restored
-                Task { await Cloud189.shared.setPlayingFileId(restored.fileId) }
-            } else {
-                playingFile = nil
-                Task { await Cloud189.shared.setPlayingFileId(nil) }
-            }
-            if let deleteNotice { errorText = deleteNotice }
-            else if let notice = restored.notice { errorText = notice }
+            playingFile = restored
+            Task { await Cloud189.shared.setPlayingFileId(restored.fileId) }
+            playerNotice = nil
+            if let notice = restored.notice { errorText = notice }
             // 播放器顶部标题显示剧名+集号，不用 cas.name（池子给的是 UUID 文件名）
             let seriesTitle = meta.title.isEmpty ? item.title : meta.title
             playTitle = "\(seriesTitle) · \(episodeShort(ep))"
@@ -1201,15 +1376,16 @@ struct SeriesDetailView: View {
             showPlayer = true
         } catch {
             errorText = error.localizedDescription
+            if inPlayer { playerNotice = error.localizedDescription }
         }
     }
 }
 
-/// 看完清理开关：默认开（取链即删）。旧版默认关且 UserDefaults.bool 未设时恒 false，
-/// 用户没手动开过就永远不删、提示又被全屏播放器盖住，看起来像没生效。
+/// 看完清理开关：默认关。还原文件保留在指定文件夹；
+/// 用户手动打开后，播完/切集/离开详情才清理。
 enum CleanupSwitch {
     static var isOn: Bool {
-        UserDefaults.standard.object(forKey: "cleanup_after_play") as? Bool ?? true
+        UserDefaults.standard.object(forKey: "cleanup_after_play") as? Bool ?? false
     }
 }
 
@@ -1291,7 +1467,7 @@ struct SettingsView: View {
     @State private var restoreFolder = "CASPlayer"
     @AppStorage("auto_next") private var autoNext = true
     @AppStorage("subtitle_default") private var subtitleDefault = true
-    @AppStorage("cleanup_after_play") private var cleanupAfterPlay = true
+    @AppStorage("cleanup_after_play") private var cleanupAfterPlay = false
     @AppStorage("tmdb_backdrop") private var tmdbBackdrop = true
     @State private var sweepStatus = ""
 

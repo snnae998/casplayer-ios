@@ -31,6 +31,9 @@ actor Cloud189 {
     /// 正在播的还原文件 id，清扫时排除。
     var currentPlayingFileId: String?
     func setPlayingFileId(_ id: String?) { currentPlayingFileId = id }
+    func clearPlayingFileId(ifMatches id: String) {
+        if currentPlayingFileId == id { currentPlayingFileId = nil }
+    }
     private var sessionKey: String?
     private var sessionSecret: String?
 
