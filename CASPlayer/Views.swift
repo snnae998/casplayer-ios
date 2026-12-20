@@ -1134,53 +1134,59 @@ struct SettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("设置").font(.system(size: 32, weight: .bold))
+                    Text("CAS Player · 播放设置与管理")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
                 poolCard
 
                 section("天翼云盘", footer: "自动还原个人云文件夹并获取播放直链") {
                     NavigationLink {
                         Cloud189EditView(state: state, cloudUser: $cloudUser)
                     } label: {
-                        navRow("cloud.fill", "云盘账号与密码", cloudStatus)
+                        navRow("cloud.fill", .blue, "云盘账号与密码", cloudStatus)
                     }
                     divider
                     NavigationLink {
                         RestoreFolderEditView(restoreFolder: $restoreFolder)
                     } label: {
-                        navRow("folder.fill", "还原文件夹", restoreFolder)
+                        navRow("folder.fill", Color(red:0.35,green:0.42,blue:0.52), "还原文件夹", restoreFolder, capsuleValue: true)
                     }
                 }
 
-                section("媒体信息", footer: "自动获取影片集剧照与详情背景") {
+                section("媒体信息 (TMDB)", footer: "自动获取影片集剧照与详情页背景") {
                     NavigationLink {
                         TMDBKeyEditView(hasTMDBKey: $hasTMDBKey)
                     } label: {
-                        navRow("film.fill", "TMDB API Key", hasTMDBKey ? "已保存" : "未填写")
+                        navRow("film.fill", .purple, "TMDB API Key", hasTMDBKey ? "已保存" : "未填写")
                     }
                     divider
-                    toggleRow("photo.fill", "详情页背景图", $tmdbBackdrop)
+                    toggleRow("photo.fill", .red, "详情页背景图", $tmdbBackdrop)
                 }
 
                 section("播放设置") {
-                    toggleRow("forward.end.fill", "自动播放下一集", $autoNext)
+                    toggleRow("forward.end.fill", Color(red:0.05,green:0.65,blue:0.55), "自动播放下一集", $autoNext)
                     divider
-                    toggleRow("captions.bubble.fill", "字幕默认开启", $subtitleDefault)
+                    toggleRow("captions.bubble.fill", Color(red:0.05,green:0.65,blue:0.55), "字幕默认开启", $subtitleDefault)
                     divider
-                    toggleRow("trash.fill", "播完清理还原文件", $cleanupAfterPlay)
+                    toggleRow("trash.fill", .red, "播完清理还原文件", $cleanupAfterPlay)
                 }
 
                 section("关于") {
-                    infoRow("info.circle.fill", "版本",
+                    infoRow("info.circle.fill", Color(red:0.35,green:0.42,blue:0.52), "版本",
                             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
                     divider
-                    infoRow("play.rectangle.fill", "播放内核", "KSPlayer")
+                    infoRow("play.rectangle.fill", .blue, "播放内核", "KSPlayer")
                 }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("设置")
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
         .onAppear { Task { await reload() } }
     }
@@ -1204,14 +1210,11 @@ struct SettingsView: View {
             PoolAccountView(state: state)
         } label: {
             HStack(spacing: 14) {
-                Image(systemName: "person.crop.circle.fill")
-                    .font(.system(size: 34))
-                    .foregroundStyle(.white)
-                    .frame(width: 56, height: 56)
-                    .background(
-                        LinearGradient(colors: [.blue, Color(red: 0.1, green: 0.35, blue: 0.95)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: Circle())
+                Image(systemName: "person.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(Color(red: 0.15, green: 0.45, blue: 0.95))
+                    .frame(width: 60, height: 60)
+                    .background(Color.blue.opacity(0.13), in: Circle())
                 VStack(alignment: .leading, spacing: 4) {
                     Text("片池账号")
                         .font(.headline)
@@ -1220,25 +1223,24 @@ struct SettingsView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    Text(state.authorized ? "已授权" : "未登录")
+                    HStack(spacing: 4) {
+                        Circle().fill(state.authorized ? Color.green : Color.secondary)
+                            .frame(width: 6, height: 6)
+                        Text(state.authorized ? "已授权" : "未登录")
+                    }
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(state.authorized ? Color.green : Color.secondary)
-                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .foregroundStyle(state.authorized ? Color(red:0.1,green:0.6,blue:0.3) : Color.secondary)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
                         .background((state.authorized ? Color.green : Color.secondary).opacity(0.12),
                                     in: Capsule())
                 }
                 Spacer()
-                VStack(alignment: .trailing) {
-                    chevron
-                    Spacer()
-                    HStack(spacing: 2) {
-                        Text(state.authorized ? "管理" : "登录")
-                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 3) {
+                    Text(state.authorized ? "管理" : "登录")
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
                 }
-                .frame(height: 56)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             }
             .padding(16)
             .background(Color(uiColor: .secondarySystemGroupedBackground),
@@ -1250,9 +1252,9 @@ struct SettingsView: View {
     private var poolSubtitle: String {
         guard state.authorized else { return "未登录 · 点按登录片池" }
         if let name = state.accountName, !name.isEmpty {
-            return "\(maskAccount(name)) · 已授权 · 免配额"
+            return "\(maskAccount(name)) · 免配额"
         }
-        return "已授权 · 免配额"
+        return "免配额"
     }
 
     // MARK: 分组与行
@@ -1286,21 +1288,28 @@ struct SettingsView: View {
             .foregroundStyle(Color(uiColor: .tertiaryLabel))
     }
 
-    /// 浅灰圆底图标（目标图样式）。
-    private func icon(_ name: String) -> some View {
+    /// 彩色浅底圆图标（严格按目标图配色）。
+    private func icon(_ name: String, _ color: Color) -> some View {
         Image(systemName: name)
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(Color(red: 0.36, green: 0.43, blue: 0.54))
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(color)
             .frame(width: 32, height: 32)
-            .background(Color.secondary.opacity(0.12), in: Circle())
+            .background(color.opacity(0.13), in: Circle())
     }
 
-    private func navRow(_ iconName: String, _ title: String, _ value: String) -> some View {
+    private func navRow(_ iconName: String, _ color: Color, _ title: String, _ value: String,
+                        capsuleValue: Bool = false) -> some View {
         HStack(spacing: 12) {
-            icon(iconName)
+            icon(iconName, color)
             Text(title).foregroundStyle(.primary)
             Spacer()
-            Text(value).foregroundStyle(.secondary).lineLimit(1)
+            if capsuleValue {
+                Text(value).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color.secondary.opacity(0.12), in: Capsule())
+            } else {
+                Text(value).foregroundStyle(.secondary).lineLimit(1)
+            }
             chevron
         }
         .padding(.horizontal, 16)
@@ -1308,9 +1317,9 @@ struct SettingsView: View {
         .contentShape(Rectangle())
     }
 
-    private func infoRow(_ iconName: String, _ title: String, _ value: String) -> some View {
+    private func infoRow(_ iconName: String, _ color: Color, _ title: String, _ value: String) -> some View {
         HStack(spacing: 12) {
-            icon(iconName)
+            icon(iconName, color)
             Text(title)
             Spacer()
             Text(value).foregroundStyle(.secondary)
@@ -1319,11 +1328,11 @@ struct SettingsView: View {
         .padding(.vertical, 12)
     }
 
-    private func toggleRow(_ iconName: String, _ title: String,
+    private func toggleRow(_ iconName: String, _ color: Color, _ title: String,
                            _ binding: Binding<Bool>) -> some View {
         Toggle(isOn: binding) {
             HStack(spacing: 12) {
-                icon(iconName)
+                icon(iconName, color)
                 Text(title)
             }
         }
