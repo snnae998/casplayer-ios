@@ -164,6 +164,7 @@ struct SearchView: View {
     @State private var errorText: String?
     @State private var searched = false
     @State private var debounceTask: Task<Void, Never>?
+    @State private var searchGeneration = 0
 
     private let columns = [GridItem(.adaptive(minimum: 108), spacing: 14)]
 
@@ -223,9 +224,12 @@ struct SearchView: View {
                 .onChange(of: keyword) { _ in scheduleSearch() }
             if !keyword.isEmpty {
                 Button {
+                    debounceTask?.cancel()
+                    searchGeneration += 1
                     keyword = ""
                     results = []
                     searched = false
+                    loading = false
                     errorText = nil
                 } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -247,10 +251,13 @@ struct SearchView: View {
 
     private func scheduleSearch(immediate: Bool = false) {
         debounceTask?.cancel()
+        searchGeneration += 1
+        let generation = searchGeneration
         let q = keyword.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else {
             results = []
             searched = false
+            loading = false
             errorText = nil
             return
         }
@@ -259,24 +266,33 @@ struct SearchView: View {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 if Task.isCancelled { return }
             }
-            await runSearch(q)
+            await runSearch(q, generation: generation)
         }
     }
 
-    private func runSearch(_ q: String) async {
+    private func runSearch(_ q: String, generation: Int) async {
         loading = true
-        defer { loading = false }
         do {
-            results = try await CasPool.shared.search(q)
+            let found = try await CasPool.shared.search(q)
+            // 已被更新的搜索取代：旧结果与状态一律不落地
+            guard generation == searchGeneration, !Task.isCancelled else { return }
+            results = found
             searched = true
             errorText = nil
+            loading = false
             recent.removeAll { $0 == q }
             recent.insert(q, at: 0)
             recent = Array(recent.prefix(10))
             UserDefaults.standard.set(recent, forKey: "recent_searches")
         } catch {
+            // 防抖取消不是错误，静默忽略（真机曾显示「搜索失败：cancelled」）
+            if error is CancellationError || (error as? URLError)?.code == .cancelled
+                || Task.isCancelled || generation != searchGeneration {
+                return
+            }
             errorText = "搜索失败：\(error.localizedDescription)"
             searched = true
+            loading = false
         }
     }
 }
@@ -456,11 +472,16 @@ struct CatalogView: View {
         loading = true
         defer { loading = false }
         do {
-            let result = try await CasPool.shared.catalog(page: page)
-            let known = Set(items.map(\.id))
-            items += result.items.filter { !known.contains($0.id) }
-            hasMore = result.hasMore && !result.items.isEmpty
-            page += 1
+            // in_pool=false 条目已被过滤，一页可能剩 0 条，自动续拉
+            for _ in 0..<5 {
+                let result = try await CasPool.shared.catalog(page: page)
+                let known = Set(items.map(\.id))
+                let fresh = result.items.filter { !known.contains($0.id) }
+                items += fresh
+                hasMore = result.hasMore
+                page += 1
+                if !fresh.isEmpty || !hasMore { break }
+            }
             errorText = nil
         } catch {
             errorText = error.localizedDescription
@@ -570,7 +591,9 @@ struct SeriesDetailView: View {
                     HStack { Spacer(); ProgressView(); Spacer() }.padding()
                 } else if episodes.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("这部剧暂时没有可取用的集").foregroundStyle(.secondary)
+                        if errorText == nil {
+                            Text("这部剧暂时没有可取用的集").foregroundStyle(.secondary)
+                        }
                         if !debugKeys.isEmpty {
                             Text("调试：详情返回结构 \(debugKeys)")
                                 .font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
@@ -882,7 +905,7 @@ struct SettingsView: View {
             }
 
             Section("关于") {
-                LabeledContent("应用", value: "CASPlayer 1.0")
+                LabeledContent("应用", value: "CASPlayer \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
                 Text("片池浏览/取 CAS 免配额；视频靠天翼秒传还原后直链播放，还原文件留在你的个人云 CASPlayer 文件夹，可自行清理。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
