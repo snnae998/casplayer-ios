@@ -23,14 +23,281 @@ struct ContentView: View {
                     AuthView(state: state)
                 }
             }
-            .tabItem { Label("片池", systemImage: "film.stack") }
+            .tabItem { Label("首页", systemImage: "house.fill") }
+
+            NavigationStack {
+                FavoritesView()
+            }
+            .tabItem { Label("收藏", systemImage: "heart.fill") }
+
+            NavigationStack {
+                if state.authorized {
+                    SearchView()
+                } else {
+                    AuthView(state: state)
+                }
+            }
+            .tabItem { Label("搜索", systemImage: "magnifyingglass") }
 
             NavigationStack {
                 SettingsView(state: state)
             }
-            .tabItem { Label("设置", systemImage: "gearshape") }
+            .tabItem { Label("设置", systemImage: "gearshape.fill") }
         }
         .task { await state.refresh() }
+    }
+}
+
+/// 本地收藏：整条 SeriesItem 存 UserDefaults。
+enum FavoritesStore {
+    private static let key = "favorites_v1"
+
+    static func all() -> [SeriesItem] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let items = try? JSONDecoder().decode([SeriesItem].self, from: data) else { return [] }
+        return items
+    }
+
+    static func contains(_ item: SeriesItem) -> Bool {
+        all().contains { $0.id == item.id }
+    }
+
+    static func toggle(_ item: SeriesItem) -> Bool {
+        var items = all()
+        if let idx = items.firstIndex(where: { $0.id == item.id }) {
+            items.remove(at: idx)
+            save(items)
+            return false
+        }
+        items.insert(item, at: 0)
+        save(items)
+        return true
+    }
+
+    private static func save(_ items: [SeriesItem]) {
+        if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}
+
+/// 海报卡片（首页/搜索/收藏共用）：海报 + 右上角集数角标 + 剧名 + 年份。
+struct PosterCard: View {
+    let item: SeriesItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                AsyncImage(url: item.posterURL) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    ZStack {
+                        Color.secondary.opacity(0.15)
+                        Image(systemName: "film").foregroundStyle(.secondary)
+                    }
+                }
+                .frame(height: 162)
+                .frame(maxWidth: .infinity)
+                .clipped()
+                if let count = item.episodeCount {
+                    Text("\(count)")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(Color.blue, in: Capsule())
+                        .padding(6)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            Text(item.title)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+                .foregroundStyle(.primary)
+            Text(item.year ?? item.subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+}
+
+struct FavoritesView: View {
+    @State private var items: [SeriesItem] = []
+    private let columns = [GridItem(.adaptive(minimum: 108), spacing: 14)]
+
+    var body: some View {
+        ScrollView {
+            if items.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "heart")
+                        .font(.system(size: 44)).foregroundStyle(.secondary)
+                    Text("还没有收藏").foregroundStyle(.secondary)
+                    Text("在剧集详情页点右上角爱心即可收藏")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                .padding(.top, 80)
+            } else {
+                LazyVGrid(columns: columns, spacing: 18) {
+                    ForEach(items) { item in
+                        NavigationLink(value: item) {
+                        PosterCard(item: item)
+                    }
+                    .buttonStyle(.plain)
+                    }
+                }
+                .padding()
+            }
+        }
+        .navigationTitle("收藏")
+        .navigationDestination(for: SeriesItem.self) { SeriesDetailView(item: $0) }
+        .onAppear { items = FavoritesStore.all() }
+    }
+}
+
+/// 独立搜索页：大标题 + 搜索框，输入防抖即搜；未输入时显示推荐观看（catalog 首页）。
+struct SearchView: View {
+    @State private var keyword = ""
+    @State private var results: [SeriesItem] = []
+    @State private var recommended: [SeriesItem] = []
+    @State private var recent: [String] = UserDefaults.standard.stringArray(forKey: "recent_searches") ?? []
+    @State private var loading = false
+    @State private var errorText: String?
+    @State private var searched = false
+    @State private var debounceTask: Task<Void, Never>?
+
+    private let columns = [GridItem(.adaptive(minimum: 108), spacing: 14)]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                searchField
+                if let errorText {
+                    Text(errorText).foregroundStyle(.red)
+                }
+                if keyword.isEmpty {
+                    if !recent.isEmpty {
+                        HStack {
+                            Text("最近搜索").font(.headline)
+                            Spacer()
+                            Button("清除") {
+                                recent = []
+                                UserDefaults.standard.removeObject(forKey: "recent_searches")
+                            }
+                            .font(.footnote)
+                        }
+                        FlowChips(items: recent) { word in
+                            keyword = word
+                            scheduleSearch()
+                        }
+                    }
+                    Text("推荐观看").font(.title3.bold())
+                    grid(recommended)
+                } else if loading {
+                    HStack { Spacer(); ProgressView(); Spacer() }
+                } else if searched && results.isEmpty {
+                    Text("没有搜到「\(keyword)」，换个关键词试试")
+                        .foregroundStyle(.secondary)
+                } else {
+                    grid(results)
+                }
+            }
+            .padding()
+        }
+        .navigationTitle("搜索")
+        .navigationDestination(for: SeriesItem.self) { SeriesDetailView(item: $0) }
+        .task {
+            if recommended.isEmpty {
+                recommended = (try? await CasPool.shared.catalog(page: 1).items) ?? []
+            }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜索剧名", text: $keyword)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit { scheduleSearch(immediate: true) }
+                .onChange(of: keyword) { _ in scheduleSearch() }
+            if !keyword.isEmpty {
+                Button {
+                    keyword = ""
+                    results = []
+                    searched = false
+                    errorText = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(12)
+        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func grid(_ items: [SeriesItem]) -> some View {
+        LazyVGrid(columns: columns, spacing: 18) {
+            ForEach(items) { item in
+                NavigationLink(value: item) { PosterCard(item: item) }
+                    .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func scheduleSearch(immediate: Bool = false) {
+        debounceTask?.cancel()
+        let q = keyword.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else {
+            results = []
+            searched = false
+            errorText = nil
+            return
+        }
+        debounceTask = Task {
+            if !immediate {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if Task.isCancelled { return }
+            }
+            await runSearch(q)
+        }
+    }
+
+    private func runSearch(_ q: String) async {
+        loading = true
+        defer { loading = false }
+        do {
+            results = try await CasPool.shared.search(q)
+            searched = true
+            errorText = nil
+            recent.removeAll { $0 == q }
+            recent.insert(q, at: 0)
+            recent = Array(recent.prefix(10))
+            UserDefaults.standard.set(recent, forKey: "recent_searches")
+        } catch {
+            errorText = "搜索失败：\(error.localizedDescription)"
+            searched = true
+        }
+    }
+}
+
+/// 最近搜索词 chips（简单横向滚动）。
+struct FlowChips: View {
+    let items: [String]
+    let onTap: (String) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(items, id: \.self) { word in
+                    Button(word) { onTap(word) }
+                        .font(.subheadline)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                        .foregroundStyle(.primary)
+                }
+            }
+        }
     }
 }
 
@@ -168,22 +435,9 @@ struct CatalogView: View {
                 ProgressView().padding()
             }
         }
-        .navigationTitle("片池")
+        .navigationTitle("首页")
         .navigationDestination(for: SeriesItem.self) { item in
             SeriesDetailView(item: item)
-        }
-        .searchable(text: $keyword, prompt: "搜索剧名")
-        .onSubmit(of: .search) {
-            Task { await search() }
-        }
-        .onChange(of: keyword) { newValue in
-            if newValue.isEmpty, searching {
-                searching = false
-                items = []
-                page = 1
-                hasMore = true
-                Task { await loadNext() }
-            }
         }
         .refreshable {
             items = []
@@ -245,6 +499,7 @@ struct SeriesDetailView: View {
     @State private var sourceChoices: [EpisodeEntry] = []
     @State private var showSourcePicker = false
     @State private var progressTick = 0
+    @State private var isFavorite = false
 
     /// 同一集的多个来源归成一张卡。
     private var episodeGroups: [[EpisodeEntry]] {
@@ -281,6 +536,16 @@ struct SeriesDetailView: View {
         }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    isFavorite = FavoritesStore.toggle(item)
+                } label: {
+                    Image(systemName: isFavorite ? "heart.fill" : "heart")
+                        .foregroundStyle(isFavorite ? .red : .primary)
+                }
+            }
+        }
         .task { await load() }
         .confirmationDialog("选择来源", isPresented: $showSourcePicker, titleVisibility: .visible) {
             ForEach(sourceChoices) { ep in
@@ -475,6 +740,7 @@ struct SeriesDetailView: View {
     }
 
     private func load() async {
+        isFavorite = FavoritesStore.contains(item)
         guard let tmdbId = item.tmdbId else {
             loading = false
             errorText = "这条目没有 tmdb_id，无法打开详情"
