@@ -1120,135 +1120,375 @@ func maskAccount(_ raw: String) -> String {
 
 // MARK: 设置
 
+/// 设置页按目标图：片池大卡 + 分组白卡，图标浅灰圆底；
+/// 所有填写项收进二级页，主页只露状态行与开关。
 struct SettingsView: View {
     @ObservedObject var state: AppState
-    @State private var user = ""
-    @State private var password = ""
-    @State private var tmdbKey = ""
+    @State private var cloudUser = ""
     @State private var hasTMDBKey = false
-    @State private var restoreFolder = ""
-    @State private var message: String?
-    @State private var showAuth = false
+    @State private var restoreFolder = "CASPlayer"
     @AppStorage("auto_next") private var autoNext = true
     @AppStorage("subtitle_default") private var subtitleDefault = true
     @AppStorage("cleanup_after_play") private var cleanupAfterPlay = false
     @AppStorage("tmdb_backdrop") private var tmdbBackdrop = true
 
-    /// 样图式行：彩色图标块 + 标题 + 右侧状态。
-    private func row(_ icon: String, _ color: Color, _ title: String, _ value: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(color, in: RoundedRectangle(cornerRadius: 8))
-            Text(title)
-            Spacer()
-            Text(value).foregroundStyle(.secondary).lineLimit(1)
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                poolCard
+
+                section("天翼云盘", footer: "自动还原个人云文件夹并获取播放直链") {
+                    NavigationLink {
+                        Cloud189EditView(state: state, cloudUser: $cloudUser)
+                    } label: {
+                        navRow("cloud.fill", "云盘账号与密码", cloudStatus)
+                    }
+                    divider
+                    NavigationLink {
+                        RestoreFolderEditView(restoreFolder: $restoreFolder)
+                    } label: {
+                        navRow("folder.fill", "还原文件夹", restoreFolder)
+                    }
+                }
+
+                section("媒体信息", footer: "自动获取影片集剧照与详情背景") {
+                    NavigationLink {
+                        TMDBKeyEditView(hasTMDBKey: $hasTMDBKey)
+                    } label: {
+                        navRow("film.fill", "TMDB API Key", hasTMDBKey ? "已保存" : "未填写")
+                    }
+                    divider
+                    toggleRow("photo.fill", "详情页背景图", $tmdbBackdrop)
+                }
+
+                section("播放设置") {
+                    toggleRow("forward.end.fill", "自动播放下一集", $autoNext)
+                    divider
+                    toggleRow("captions.bubble.fill", "字幕默认开启", $subtitleDefault)
+                    divider
+                    toggleRow("trash.fill", "播完清理还原文件", $cleanupAfterPlay)
+                }
+
+                section("关于") {
+                    infoRow("info.circle.fill", "版本",
+                            Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+                    divider
+                    infoRow("play.rectangle.fill", "播放内核", "KSPlayer")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("设置")
+        .task { await reload() }
+        .onAppear { Task { await reload() } }
     }
 
-    private func toggleRow(_ icon: String, _ color: Color, _ title: String,
-                           _ binding: Binding<Bool>) -> some View {
-        Toggle(isOn: binding) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.subheadline.weight(.semibold))
+    private var cloudStatus: String {
+        guard state.hasCloud189 else { return "未保存" }
+        return cloudUser.isEmpty ? "已保存" : "已保存 · \(maskAccount(cloudUser))"
+    }
+
+    private func reload() async {
+        cloudUser = Keychain.get("cloud189_user") ?? ""
+        hasTMDBKey = TMDB.apiKey != nil
+        restoreFolder = Cloud189.restoreFolderName
+        await state.refresh()
+    }
+
+    // MARK: 片池大卡
+
+    private var poolCard: some View {
+        NavigationLink {
+            PoolAccountView(state: state)
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "person.crop.circle.fill")
+                    .font(.system(size: 34))
                     .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(color, in: RoundedRectangle(cornerRadius: 8))
-                Text(title)
+                    .frame(width: 56, height: 56)
+                    .background(
+                        LinearGradient(colors: [.blue, Color(red: 0.1, green: 0.35, blue: 0.95)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: Circle())
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("片池账号")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text(poolSubtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text(state.authorized ? "已授权" : "未登录")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(state.authorized ? Color.green : Color.secondary)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background((state.authorized ? Color.green : Color.secondary).opacity(0.12),
+                                    in: Capsule())
+                }
+                Spacer()
+                VStack(alignment: .trailing) {
+                    chevron
+                    Spacer()
+                    HStack(spacing: 2) {
+                        Text(state.authorized ? "管理" : "登录")
+                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                }
+                .frame(height: 56)
+            }
+            .padding(16)
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var poolSubtitle: String {
+        guard state.authorized else { return "未登录 · 点按登录片池" }
+        if let name = state.accountName, !name.isEmpty {
+            return "\(maskAccount(name)) · 已授权 · 免配额"
+        }
+        return "已授权 · 免配额"
+    }
+
+    // MARK: 分组与行
+
+    private func section<Content: View>(_ title: String, footer: String? = nil,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .padding(.leading, 4)
+            VStack(spacing: 0) { content() }
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 16))
+            if let footer {
+                Text(footer)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 4)
             }
         }
     }
 
+    private var divider: some View {
+        Divider().padding(.leading, 60)
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Color(uiColor: .tertiaryLabel))
+    }
+
+    /// 浅灰圆底图标（目标图样式）。
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(Color(red: 0.36, green: 0.43, blue: 0.54))
+            .frame(width: 32, height: 32)
+            .background(Color.secondary.opacity(0.12), in: Circle())
+    }
+
+    private func navRow(_ iconName: String, _ title: String, _ value: String) -> some View {
+        HStack(spacing: 12) {
+            icon(iconName)
+            Text(title).foregroundStyle(.primary)
+            Spacer()
+            Text(value).foregroundStyle(.secondary).lineLimit(1)
+            chevron
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+    }
+
+    private func infoRow(_ iconName: String, _ title: String, _ value: String) -> some View {
+        HStack(spacing: 12) {
+            icon(iconName)
+            Text(title)
+            Spacer()
+            Text(value).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func toggleRow(_ iconName: String, _ title: String,
+                           _ binding: Binding<Bool>) -> some View {
+        Toggle(isOn: binding) {
+            HStack(spacing: 12) {
+                icon(iconName)
+                Text(title)
+            }
+        }
+        .tint(.green)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+}
+
+// MARK: 设置二级页
+
+/// 片池账号管理：重新授权 / 退出（主页大卡点进来）。
+struct PoolAccountView: View {
+    @ObservedObject var state: AppState
+    @State private var showAuth = false
+
     var body: some View {
         Form {
             Section("片池账号") {
-                row("play.tv.fill", .blue, "授权状态",
-                    state.authorized ? "已授权 · 免配额" : "未登录")
-                if state.authorized, let name = state.accountName {
-                    row("person.fill", .indigo, "账号", maskAccount(name))
+                LabeledContent("授权状态", value: state.authorized ? "已授权 · 免配额" : "未登录")
+                if state.authorized, let name = state.accountName, !name.isEmpty {
+                    LabeledContent("账号", value: maskAccount(name))
                 }
+            }
+            Section {
+                Button(state.authorized ? "重新授权" : "登录片池") { showAuth = true }
                 if state.authorized {
-                    Button("重新授权") { showAuth = true }
                     Button("退出登录", role: .destructive) {
                         Task {
                             await CasPool.shared.logout()
                             await state.refresh()
                         }
                     }
-                } else {
-                    Button("登录片池") { showAuth = true }
                 }
             }
+        }
+        .navigationTitle("片池账号")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showAuth) {
+            NavigationStack { AuthView(state: state) }
+        }
+        .onChange(of: state.authorized) { ok in if ok { showAuth = false } }
+    }
+}
 
+/// 天翼账号密码填写（二级页）。
+struct Cloud189EditView: View {
+    @ObservedObject var state: AppState
+    @Binding var cloudUser: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var user = ""
+    @State private var password = ""
+    @State private var message: String?
+
+    var body: some View {
+        Form {
             Section {
-                if state.hasCloud189 {
-                    row("cloud.fill", .cyan, "账号", user.isEmpty ? "已保存" : maskAccount(user))
-                    row("lock.fill", .gray, "密码", "已保存")
-                } else {
-                    row("cloud.fill", .cyan, "状态", "未保存")
-                }
                 TextField(state.hasCloud189 ? "更换账号（手机号/账号）" : "手机号/账号", text: $user)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.asciiCapable)
                 SecureField(state.hasCloud189 ? "更换密码" : "密码", text: $password)
+            } header: {
+                Text("天翼云盘")
+            } footer: {
+                Text("播放时秒传还原到个人云文件夹再取直链。账号密码只存在这台手机的 Keychain 里。")
+            }
+            Section {
                 Button(state.hasCloud189 ? "更新保存" : "保存到本机") {
                     Task {
-                        await Cloud189.shared.saveCredentials(
-                            user: user.trimmingCharacters(in: .whitespaces), password: password)
+                        let name = user.trimmingCharacters(in: .whitespaces)
+                        await Cloud189.shared.saveCredentials(user: name, password: password)
+                        cloudUser = name
                         password = ""
-                        message = "天翼账号已保存，只存在这台手机的 Keychain 里"
                         await state.refresh()
+                        dismiss()
                     }
                 }
                 .disabled(user.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
-                HStack(spacing: 12) {
-                    Image(systemName: "folder.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .background(Color.orange, in: RoundedRectangle(cornerRadius: 8))
-                    Text("还原文件夹")
-                    Spacer()
-                    TextField("CASPlayer", text: $restoreFolder)
-                        .multilineTextAlignment(.trailing)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .frame(maxWidth: 160)
-                        .onSubmit { saveRestoreFolder() }
-                }
                 if state.hasCloud189 {
                     Button("清除天翼账号", role: .destructive) {
                         Task {
                             await Cloud189.shared.clearCredentials()
+                            cloudUser = ""
                             user = ""
                             message = "天翼账号已清除"
                             await state.refresh()
                         }
                     }
                 }
-            } header: {
-                Text("天翼云盘")
-            } footer: {
-                Text("播放时秒传还原到个人云「\(restoreFolder.isEmpty ? "CASPlayer" : restoreFolder)」文件夹再取直链；改文件夹名后回车保存。账号密码只存手机本地。")
             }
+            if let message {
+                Section { Text(message).font(.footnote) }
+            }
+        }
+        .navigationTitle("云盘账号与密码")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { user = Keychain.get("cloud189_user") ?? "" }
+    }
+}
 
+/// 还原文件夹填写（二级页）。
+struct RestoreFolderEditView: View {
+    @Binding var restoreFolder: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+
+    var body: some View {
+        Form {
             Section {
-                row("photo.fill", .purple, "API Key", hasTMDBKey ? "已保存" : "未填写")
-                SecureField(hasTMDBKey ? "更换 TMDB API Key" : "TMDB API Key", text: $tmdbKey)
+                TextField("CASPlayer", text: $name)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button(hasTMDBKey ? "更新保存" : "保存到本机") {
-                    TMDB.saveKey(tmdbKey)
-                    tmdbKey = ""
-                    hasTMDBKey = TMDB.apiKey != nil
-                    message = "TMDB Key 已保存，只存在这台手机的 Keychain 里"
+            } header: {
+                Text("还原文件夹")
+            } footer: {
+                Text("播放时秒传还原到个人云这个文件夹再取直链；留空恢复默认 CASPlayer。")
+            }
+            Section {
+                Button("保存") {
+                    let v = name.trimmingCharacters(in: .whitespaces)
+                    if v.isEmpty {
+                        UserDefaults.standard.removeObject(forKey: "restore_folder")
+                        restoreFolder = "CASPlayer"
+                    } else {
+                        UserDefaults.standard.set(v, forKey: "restore_folder")
+                        restoreFolder = v
+                    }
+                    dismiss()
                 }
-                .disabled(tmdbKey.trimmingCharacters(in: .whitespaces).isEmpty)
-                toggleRow("photo.on.rectangle.angled", .pink, "详情页背景图", $tmdbBackdrop)
+            }
+        }
+        .navigationTitle("还原文件夹")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { name = Cloud189.restoreFolderName }
+    }
+}
+
+/// TMDB API Key 填写（二级页，主页只露已保存/未填写一行）。
+struct TMDBKeyEditView: View {
+    @Binding var hasTMDBKey: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var key = ""
+    @State private var message: String?
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("状态", value: hasTMDBKey ? "已保存" : "未填写")
+                SecureField(hasTMDBKey ? "更换 TMDB API Key" : "TMDB API Key", text: $key)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("TMDB")
+            } footer: {
+                Text("片池不提供背景图与集剧照。填入你自己的 TMDB API Key（v3 Key 或 v4 读取令牌）后，详情页顶部显示 TMDB 背景图，集卡片显示剧照与集标题；不填保持现状。Key 只存在这台手机的 Keychain 里。")
+            }
+            Section {
+                Button(hasTMDBKey ? "更新保存" : "保存到本机") {
+                    TMDB.saveKey(key)
+                    key = ""
+                    hasTMDBKey = TMDB.apiKey != nil
+                    dismiss()
+                }
+                .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty)
                 if hasTMDBKey {
                     Button("清除 TMDB Key", role: .destructive) {
                         TMDB.clearKey()
@@ -1256,50 +1496,12 @@ struct SettingsView: View {
                         message = "TMDB Key 已清除，详情页恢复海报模糊底"
                     }
                 }
-            } header: {
-                Text("TMDB")
-            } footer: {
-                Text("片池不提供背景图与集剧照。填入你自己的 TMDB API Key（v3 Key 或 v4 读取令牌）后，详情页顶部显示 TMDB 背景图，集卡片显示剧照与集标题；不填保持现状。")
             }
-
-            Section("播放") {
-                toggleRow("forward.end.fill", .green, "自动播放下一集", $autoNext)
-                toggleRow("captions.bubble.fill", .teal, "字幕默认开启", $subtitleDefault)
-                toggleRow("trash.fill", .red, "播完清理还原文件", $cleanupAfterPlay)
-            }
-
-            Section("关于") {
-                row("info.circle.fill", .gray, "版本",
-                    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-                row("play.rectangle.fill", .black, "播放内核", "KSPlayer")
-            }
-
             if let message {
                 Section { Text(message).font(.footnote) }
             }
         }
-        .navigationTitle("设置")
-        .sheet(isPresented: $showAuth) {
-            NavigationStack { AuthView(state: state) }
-        }
-        .onChange(of: state.authorized) { ok in if ok { showAuth = false } }
-        .task {
-            user = Keychain.get("cloud189_user") ?? ""
-            hasTMDBKey = TMDB.apiKey != nil
-            restoreFolder = Cloud189.restoreFolderName
-            await state.refresh()
-        }
-    }
-
-    private func saveRestoreFolder() {
-        let name = restoreFolder.trimmingCharacters(in: .whitespaces)
-        if name.isEmpty {
-            UserDefaults.standard.removeObject(forKey: "restore_folder")
-            restoreFolder = "CASPlayer"
-        } else {
-            UserDefaults.standard.set(name, forKey: "restore_folder")
-            restoreFolder = name
-        }
-        message = "还原文件夹已改为「\(restoreFolder)」"
+        .navigationTitle("TMDB API Key")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
