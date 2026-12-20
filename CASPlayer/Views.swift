@@ -735,7 +735,9 @@ struct SeriesDetailView: View {
     private var continueButton: some View {
         let record = ProgressStore.latest(seriesKey: seriesKey)
         let target = continueTarget
+        let playing = playURL != nil ? episodes.first { $0.id == playingId } : nil
         let label: String = {
+            if let playing { return "正在播放 \(episodeShort(playing))" }
             if let record, let target, record.current > 10 {
                 return "继续播放 \(formatTime(record.current))"
             }
@@ -743,16 +745,17 @@ struct SeriesDetailView: View {
             return "播放"
         }()
         return Button {
-            if let target { chooseSource(targetGroup(for: target)) }
+            if playing == nil, let target { chooseSource(targetGroup(for: target)) }
         } label: {
-            Label(preparingId != nil ? "准备中…" : label, systemImage: "play.fill")
+            Label(preparingId != nil ? "准备中…" : label,
+                  systemImage: playing != nil ? "speaker.wave.2.fill" : "play.fill")
                 .font(.headline)
                 .padding(.horizontal, 30).padding(.vertical, 13)
                 .background(Color.blue, in: Capsule())
                 .foregroundStyle(.white)
         }
         .buttonStyle(.plain)
-        .disabled(preparingId != nil || target == nil)
+        .disabled(preparingId != nil || target == nil || playing != nil)
         .opacity(preparingId != nil || target == nil ? 0.5 : 1)
         .id(progressTick)
     }
@@ -796,6 +799,18 @@ struct SeriesDetailView: View {
         episodeGroups.first { $0.contains { $0.id == ep.id } } ?? [ep]
     }
 
+    /// 当前集卡片的滚动锚点：播放中的集优先，其次继续播放目标集。
+    private var scrollTargetGroupId: Int? {
+        if let playingId,
+           let group = episodeGroups.first(where: { $0.contains { $0.id == playingId } }) {
+            return group.first?.id
+        }
+        if let target = continueTarget {
+            return episodeGroups.first { $0.contains { $0.id == target.id } }?.first?.id
+        }
+        return nil
+    }
+
     private var episodeSections: some View {
         let seasons = Dictionary(grouping: episodeGroups) { $0.first?.season ?? 1 }
         return VStack(alignment: .leading, spacing: 18) {
@@ -803,15 +818,33 @@ struct SeriesDetailView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("第\(season)季").font(.title3.bold())
                         .padding(.horizontal, 16)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: 14) {
-                            ForEach(seasons[season] ?? [], id: \.first!.id) { group in
-                                episodeCard(group)
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: 14) {
+                                ForEach(seasons[season] ?? [], id: \.first!.id) { group in
+                                    episodeCard(group)
+                                        .id(group.first!.id)
+                                }
                             }
+                            .padding(.horizontal, 16)
                         }
-                        .padding(.horizontal, 16)
+                        .onAppear { scrollToCurrent(proxy, season: season, groups: seasons[season] ?? []) }
+                        .onChange(of: scrollTargetGroupId) { _ in
+                            scrollToCurrent(proxy, season: season, groups: seasons[season] ?? [])
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    private func scrollToCurrent(_ proxy: ScrollViewProxy, season: Int, groups: [[EpisodeEntry]]) {
+        guard let targetId = scrollTargetGroupId,
+              groups.contains(where: { $0.first?.id == targetId }) else { return }
+        // 等布局稳定再滚，避免首帧锚点还没生成
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            withAnimation(.easeInOut(duration: 0.35)) {
+                proxy.scrollTo(targetId, anchor: .center)
             }
         }
     }
@@ -819,8 +852,9 @@ struct SeriesDetailView: View {
     private func episodeCard(_ group: [EpisodeEntry]) -> some View {
         let ep = group[0]
         let still = ep.stillURL ?? meta.backdropURL ?? meta.posterURL ?? item.posterURL
-        let isCurrent = group.contains { $0.id == playingId }
-            || group.contains { $0.id == continueTarget?.id }
+        let isCurrent = playingId != nil
+            ? group.contains { $0.id == playingId }
+            : group.contains { $0.id == continueTarget?.id }
         return Button {
             chooseSource(group)
         } label: {
@@ -930,7 +964,9 @@ struct SeriesDetailView: View {
             let record = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)
             startTime = (record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0
             playURL = url
-            playTitle = cas.name
+            // 播放器顶部标题显示剧名+集号，不用 cas.name（池子给的是 UUID 文件名）
+            let seriesTitle = meta.title.isEmpty ? item.title : meta.title
+            playTitle = "\(seriesTitle) · \(episodeShort(ep))"
             playingId = ep.id
             progressTick += 1
         } catch {
