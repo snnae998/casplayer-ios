@@ -2148,7 +2148,7 @@ struct SettingsView: View {
                     NavigationLink {
                         RestoreFolderEditView(restoreFolder: $restoreFolder)
                     } label: {
-                        navRow("folder.fill", .yellow, "还原文件夹", restoreFolder, capsuleValue: true)
+                        navRow("folder.fill", .yellow, "还原文件夹", "已设置")
                     }
                     .buttonStyle(.plain)
                     divider
