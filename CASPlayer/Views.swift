@@ -455,6 +455,9 @@ struct AuthView: View {
                 if let verifyURL {
                     Link("打开授权页", destination: verifyURL)
                         .buttonStyle(.borderedProminent)
+                        // 全局 tint(.primary) 深色下为白色，borderedProminent
+                        // 底色随 tint 变白会与白字重叠；授权页按钮单独定蓝色。
+                        .tint(.blue)
                 }
             }
 
@@ -466,6 +469,7 @@ struct AuthView: View {
                 Task { await startAuth() }
             }
             .buttonStyle(.borderedProminent)
+            .tint(.blue)
             .disabled(working)
         }
         .padding(28)
