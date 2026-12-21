@@ -2981,15 +2981,19 @@ struct AppearanceEditView: View {
 /// 播放内核二级页：mpv / KSPlayer 双内核，下次打开播放器生效。
 struct EngineEditView: View {
     @Binding var playerEngine: String
+    /// 勾选状态直接读 Binding（点选即时刷新）；iOS 15 强制 KSPlayer。
+    private var effectiveEngine: String {
+        PlaybackPrefs.mpvAvailable && playerEngine == "mpv" ? "mpv" : "ksplayer"
+    }
     var body: some View {
         Form {
             Section {
                 pickRow("KSPlayer", "默认内核，苹果硬解更省电，杜比视界 P5 可能发紫",
-                        selected: PlaybackPrefs.engine == "ksplayer") { playerEngine = "ksplayer" }
+                        selected: effectiveEngine == "ksplayer") { playerEngine = "ksplayer" }
                 pickRow("mpv", PlaybackPrefs.mpvAvailable
                             ? "杜比视界/HDR 正确解码，字幕与兼容性强"
                             : "需 iOS 16 或更高系统，当前系统不可用",
-                        selected: PlaybackPrefs.engine == "mpv",
+                        selected: effectiveEngine == "mpv",
                         disabled: !PlaybackPrefs.mpvAvailable) { playerEngine = "mpv" }
             } footer: {
                 Text("切换后下次打开播放器生效，正在播的不受影响。")
