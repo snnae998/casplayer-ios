@@ -427,6 +427,10 @@ struct CatalogView: View {
     @State private var cancelRetries = 0
     @State private var rawSeenCount = 0
     @State private var catalogPageSize = 0
+    /// 增量分页的跨页状态：已见原始条目/上一页签名/连续无新增页数
+    @State private var seenRawIds: Set<String> = []
+    @State private var lastPageSignature: String?
+    @State private var noFreshPages = 0
 
     private let columns = [GridItem(.adaptive(minimum: 108), spacing: 14)]
 
@@ -468,7 +472,11 @@ struct CatalogView: View {
                     }
                     .buttonStyle(.plain)
                     .onAppear {
-                        if item == items.last, hasMore, !searching {
+                        // 边滑边加载：滑到距底部约 3 行就续拉下一页，
+                        // 不等滑到最后一项才开始等
+                        if hasMore, !searching, !loading,
+                           let idx = items.firstIndex(of: item),
+                           idx >= items.count - 9 {
                             Task { await loadNext() }
                         }
                     }
@@ -486,8 +494,8 @@ struct CatalogView: View {
                 }
                 .padding()
             } else if !items.isEmpty && !searching {
-                // 加载计数：真机可直接核对片源是否加全
-                Text(reconcileText)
+                // 计数随增量加载更新；拉完后显示最终对账
+                Text(hasMore ? "已加载 \(items.count) 部 · 继续下滑加载更多" : reconcileText)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.bottom)
@@ -503,6 +511,9 @@ struct CatalogView: View {
             cancelRetries = 0
             rawSeenCount = 0
             catalogPageSize = 0
+            seenRawIds = []
+            lastPageSignature = nil
+            noFreshPages = 0
             await loadNext()
         }
         .task(id: state.authorized) {
@@ -522,61 +533,55 @@ struct CatalogView: View {
             : "已加载 \(items.count) 部 · 过滤无源 \(filtered) 部 · 片池共 \(total) 部"
     }
 
-    /// 全量加载：逐页拉完整个片池，不再靠滑到底部触发分页。
-    /// 旧逻辑只拉一页、靠最后一项 onAppear 续拉：onAppear 在 loading 期间
-    /// 触发会被 guard 吞掉且不再重发，或加载被取消后停在半截，片源加不全。
+    /// 增量分页：一次只拉一页，第一页出来即可滚动，
+    /// 滑近底部由 onAppear 续拉下一页，直到拉完。不再一次性全量拉取。
+    /// 结束条件（test03 转圈不停教训）：接口说没下一页/空页、重复页签名、
+    /// 已见原始条目达到 total、连续 5 页无新增、页数上限 60。
     private func loadNext() async {
         guard state.authorized, !loading, hasMore else { return }
         loading = true
         defer { loading = false }
         do {
-            // 明确结束条件（test03 转圈不停教训：只有 hasMore/rawCount 两个
-            // 出口，has_more 恒真或每页返回同一页时会跑满 100 页）：
-            // 1) 接口说没下一页 / 整页为空；2) 本页签名与上一页相同（重复页）；
-            // 3) 已见原始条目数达到 total；4) 连续 2 页无新增；
-            // 5) 上限 30 页。任一触发都置 hasMore=false 防 onAppear 再触发。
-            var lastSignature: String?
-            var seenRawIds = Set(items.map(\.id))
-            var noFreshPages = 0
-            for _ in 0..<60 {
-                guard hasMore else { break }
-                let offset = catalogPageSize > 0 ? (page - 1) * catalogPageSize : 0
-                let result = try await CasPool.shared.catalog(page: page, offset: offset)
-                let known = Set(items.map(\.id))
-                let fresh = result.items.filter { !known.contains($0.id) }
-                items += fresh
-                hasMore = result.hasMore
-                if let total = result.total { totalCount = total }
-                if catalogPageSize == 0, result.rawCount > 0 {
-                    catalogPageSize = result.rawCount
-                }
-                page += 1
-                cancelRetries = 0
-                if result.rawCount == 0 { hasMore = false; break }
-                let signature = result.rawIds.joined(separator: ",")
-                if !signature.isEmpty, signature == lastSignature {
-                    hasMore = false; break
-                }
-                lastSignature = signature
-                seenRawIds.formUnion(result.rawIds)
-                rawSeenCount = max(rawSeenCount, seenRawIds.count)
-                if let total = totalCount, total > 0, seenRawIds.count >= total {
-                    hasMore = false; break
-                }
-                if fresh.isEmpty {
-                    noFreshPages += 1
-                    if noFreshPages >= 5 { hasMore = false; break }
-                } else {
-                    noFreshPages = 0
+            let offset = catalogPageSize > 0 ? (page - 1) * catalogPageSize : 0
+            let result = try await CasPool.shared.catalog(page: page, offset: offset)
+            let known = Set(items.map(\.id))
+            let fresh = result.items.filter { !known.contains($0.id) }
+            items += fresh
+            hasMore = result.hasMore
+            if let total = result.total { totalCount = total }
+            if catalogPageSize == 0, result.rawCount > 0 {
+                catalogPageSize = result.rawCount
+            }
+            page += 1
+            cancelRetries = 0
+            if result.rawCount == 0 { hasMore = false }
+            let signature = result.rawIds.joined(separator: ",")
+            if !signature.isEmpty, signature == lastPageSignature { hasMore = false }
+            lastPageSignature = signature
+            seenRawIds.formUnion(result.rawIds)
+            rawSeenCount = max(rawSeenCount, seenRawIds.count)
+            if let total = totalCount, total > 0, seenRawIds.count >= total {
+                hasMore = false
+            }
+            if fresh.isEmpty {
+                noFreshPages += 1
+                if noFreshPages >= 5 { hasMore = false }
+            } else {
+                noFreshPages = 0
+            }
+            if page > 60 { hasMore = false }
+            errorText = nil
+            // 第一页没填满屏幕时近底部项已可见但 onAppear 可能先于
+            // loading 结束触发被吞：若已加载很少且还有下一页，主动续拉一页
+            if hasMore, items.count < 12 {
+                Task {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    await loadNext()
                 }
             }
-            if hasMore { hasMore = false }  // 达到页数上限也停，不再续拉
-            errorText = nil
         } catch {
-            // 取消不是错误：.task(id:) 切 id / 切标签页都会取消在途加载。
-            // 旧逻辑把 CancellationError 原样红字展示，且 task id 不变不再重跑，
-            // 首页就空着报错。改为静默，并用脱离视图生命周期的任务自动重试，
-            // page 已保留进度，从被取消的那页续拉。
+            // 取消不是错误：静默 + 脱离视图生命周期的任务自动重试，
+            // page 保留进度，从被取消的那页续拉（test03 红字教训）。
             if error is CancellationError || (error as? URLError)?.code == .cancelled
                 || Task.isCancelled {
                 errorText = nil
