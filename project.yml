@@ -12,8 +12,8 @@ targets:
     dependencies:
       - package: KSPlayer
         product: KSPlayer
-      - package: MPVKit
-        product: MPVKit-GPL
+      - package: MPVKitLocal
+        product: MPVKitLocal
     info:
       path: CASPlayer/Info.plist
       properties:
@@ -41,6 +41,5 @@ packages:
   KSPlayer:
     url: https://github.com/kingslay/KSPlayer.git
     exactVersion: 2.3.4
-  MPVKit:
-    url: https://github.com/mpvkit/MPVKit.git
-    exactVersion: 1.1.1
+  MPVKitLocal:
+    path: Packages/MPVKitLocal
