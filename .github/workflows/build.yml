@@ -44,11 +44,11 @@ jobs:
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
           echo "APP=$APP"
           test -n "$APP"
-          # mpv 懒加载校验：主程序不得链接 libmpv/libplacebo/libdovi，
+          # mpv 懒加载校验：主程序不得链接 libmpv/libdovi（libplacebo 是 KSPlayer 依赖，本来就链），
           # 否则 iOS 15 启动即加载 mpv 库链闪退。
           echo "--- main binary linked libs (mpv chain must be absent) ---"
           otool -L "$APP/CASPlayer"
-          if otool -L "$APP/CASPlayer" | grep -E "libmpv|libplacebo|libdovi"; then
+          if otool -L "$APP/CASPlayer" | grep -E "libmpv|libdovi"; then
             echo "ERROR: main binary still links mpv chain"; exit 1
           fi
           # mpv 库链框架手动拷入（不链接、dlopen 懒加载）
