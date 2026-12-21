@@ -143,7 +143,7 @@ final class ProgressPlayerView: IOSVideoPlayerView {
     private weak var currentLayer: KSPlayerLayer?
     /// 长按倍速切换：直接改底层播放器速率。
     func setRate(_ rate: Float) {
-        currentLayer?.player?.playbackRate = rate
+        currentLayer?.player.playbackRate = rate
     }
     var onProgress: ((TimeInterval, TimeInterval) -> Void)?
     var onEnded: (() -> Void)?
