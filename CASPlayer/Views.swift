@@ -653,6 +653,9 @@ struct SeriesDetailView: View {
     @StateObject private var searchState = AppState()
     /// 集卡片翻页锚点（左右箭头按页滚动横向卡片）。
     @State private var cardAnchorId: Int?
+    /// 数字条选中的集（组首条目 id）：点数字只定位+高亮该集，不播放；
+    /// nil = 跟随继续播放目标。播放只由白色播放键/点集卡片触发。
+    @State private var selectedGroupId: Int?
 
     /// 同一集的多个来源归成一张卡。
     private var episodeGroups: [[EpisodeEntry]] {
@@ -1185,7 +1188,7 @@ struct SeriesDetailView: View {
                         Label(isFavorite ? "取消收藏" : "收藏",
                               systemImage: isFavorite ? "heart.fill" : "heart")
                     }
-                    if let target = continueTarget {
+                    if let target = displayTarget {
                         Button {
                             watchedIds = WatchedStore.toggle(seriesKey: seriesKey, entryId: target.id)
                         } label: {
@@ -1230,7 +1233,7 @@ struct SeriesDetailView: View {
     }
 
     private var overviewPrefix: String {
-        guard let target = continueTarget else { return "" }
+        guard let target = displayTarget else { return "" }
         let title = meta.title.isEmpty ? item.title : meta.title
         var parts = [title]
         if let season = target.season {
@@ -1246,7 +1249,7 @@ struct SeriesDetailView: View {
             // 主标题永远是剧名；续播集信息作副标题
             Text(meta.title.isEmpty ? item.title : meta.title)
                 .font(.title2.bold()).multilineTextAlignment(.center)
-            if let target = continueTarget {
+            if let target = displayTarget {
                 Text(episodeLine(target))
                     .font(.subheadline).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -1261,10 +1264,10 @@ struct SeriesDetailView: View {
                 }
             }
             HStack(spacing: 12) {
-                if let r = continueTarget?.runtime ?? meta.runtime {
+                if let r = displayTarget?.runtime ?? meta.runtime {
                     Text("\(r)分钟")
                 }
-                if let air = continueTarget?.airDate ?? meta.firstAirDate {
+                if let air = displayTarget?.airDate ?? meta.firstAirDate {
                     Text(formatAirDate(air))
                 } else if let y = meta.year {
                     Text(y)
@@ -1275,13 +1278,13 @@ struct SeriesDetailView: View {
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary, lineWidth: 1))
                 }
-                if let q = continueTarget.flatMap({ qualityText($0) }) {
+                if let q = displayTarget.flatMap({ qualityText($0) }) {
                     Text(q)
                 }
-                if let spec = continueTarget.flatMap({ specText($0) }) {
+                if let spec = displayTarget.flatMap({ specText($0) }) {
                     Text(spec)
                 }
-                if let size = continueTarget?.size, size > 0 {
+                if let size = displayTarget?.size, size > 0 {
                     Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
                 }
             }
@@ -1346,9 +1349,24 @@ struct SeriesDetailView: View {
             ?? episodeGroups.first?.first
     }
 
+    /// 详情信息当前指向的集：数字条选中优先，否则继续播放目标。
+    private var displayTarget: EpisodeEntry? {
+        if let selectedGroupId,
+           let group = episodeGroups.first(where: { $0.first?.id == selectedGroupId }) {
+            return group.first
+        }
+        return continueTarget
+    }
+
     private var continueButton: some View {
-        let record = ProgressStore.latest(seriesKey: seriesKey)
-        let target = continueTarget
+        let target = displayTarget
+        // 进度按当前指向集查（多来源任一来源有进度都算），
+        // 选中别的集时按钮显示「播放 SxEx」而不是上一集的继续时间
+        let record = target.flatMap { t in
+            targetGroup(for: t).compactMap {
+                ProgressStore.record(seriesKey: seriesKey, entryId: $0.id)
+            }.max { $0.updatedAt < $1.updatedAt }
+        }
         let playing = playURL != nil ? episodes.first { $0.id == playingId } : nil
         let label: String = {
             if let playing { return "正在播放 \(episodeShort(playing))" }
@@ -1381,7 +1399,7 @@ struct SeriesDetailView: View {
     private var iconRow: some View {
         HStack(spacing: 34) {
             Button {
-                if let target = continueTarget {
+                if let target = displayTarget {
                     watchedIds = WatchedStore.toggle(seriesKey: seriesKey, entryId: target.id)
                 }
             } label: {
@@ -1408,7 +1426,7 @@ struct SeriesDetailView: View {
     }
 
     private var isTargetWatched: Bool {
-        guard let target = continueTarget else { return false }
+        guard let target = displayTarget else { return false }
         return watchedIds.contains(target.id)
     }
 
@@ -1418,6 +1436,7 @@ struct SeriesDetailView: View {
 
     /// 当前集卡片的滚动锚点：播放中的集优先，其次继续播放目标集。
     private var scrollTargetGroupId: Int? {
+        if let selectedGroupId { return selectedGroupId }
         if let playingId,
            let group = episodeGroups.first(where: { $0.contains { $0.id == playingId } }) {
             return group.first?.id
@@ -1449,7 +1468,7 @@ struct SeriesDetailView: View {
                     Menu {
                         Picker("选择季", selection: Binding(
                             get: { effectiveSeason },
-                            set: { selectedSeason = $0; cardAnchorId = nil }
+                            set: { selectedSeason = $0; cardAnchorId = nil; selectedGroupId = nil }
                         )) {
                             ForEach(seasonNumbers, id: \.self) { s in
                                 Text("第 \(s) 季").tag(s)
@@ -1499,12 +1518,12 @@ struct SeriesDetailView: View {
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 16)
-                // 集数数字条：横向滚动，当前/上次集高亮，点数字直接选集播放
+                // 集数数字条：横向滚动，选中集高亮；点数字只定位到该集卡片，不播放
                 ScrollViewReader { numProxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 10) {
                             ForEach(groups, id: \.first!.id) { group in
-                                episodeNumberChip(group)
+                                episodeNumberChip(group, proxy: proxy)
                                     .id("num-\(group.first!.id)")
                             }
                         }
@@ -1531,20 +1550,24 @@ struct SeriesDetailView: View {
                 }
                 .id(season)
                 .onAppear { scrollToCurrent(proxy, season: season, groups: groups) }
-                .onChange(of: scrollTargetGroupId) { _ in
-                    scrollToCurrent(proxy, season: season, groups: groups)
-                }
+                // 选中变化不走重试滚动：点数字时已直接定位，避免与手动滑动打架
             }
         }
     }
 
-    private func episodeNumberChip(_ group: [EpisodeEntry]) -> some View {
+    private func episodeNumberChip(_ group: [EpisodeEntry], proxy: ScrollViewProxy) -> some View {
         let ep = group[0]
-        let isCurrent = playingId != nil
-            ? group.contains { $0.id == playingId }
-            : group.contains { $0.id == continueTarget?.id }
+        let isCurrent = group.first?.id == scrollTargetGroupId
         return Button {
-            chooseSource(group)
+            // 点数字 = 定位到该集：选中高亮 + 集卡片横向滚动到该集；
+            // 不播放、不弹来源选择，播放由白色播放键/点集卡片触发
+            selectedGroupId = group.first?.id
+            cardAnchorId = group.first?.id
+            if let id = group.first?.id {
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            }
         } label: {
             Text(ep.episode.map(String.init) ?? "·")
                 .font(.subheadline.weight(isCurrent ? .bold : .regular))
@@ -1554,8 +1577,7 @@ struct SeriesDetailView: View {
                             in: Circle())
         }
         .buttonStyle(.plain)
-        .disabled(preparingId != nil)
-    }
+            }
 
     /// 左右箭头按页滚动集卡片（每页约 2 张）。
     private func pageCards(_ proxy: ScrollViewProxy, groups: [[EpisodeEntry]], direction: Int) {
@@ -1586,10 +1608,9 @@ struct SeriesDetailView: View {
     private func episodeCard(_ group: [EpisodeEntry]) -> some View {
         let ep = group[0]
         let still = ep.stillURL ?? meta.backdropURL ?? meta.posterURL ?? item.posterURL
-        let isCurrent = playingId != nil
-            ? group.contains { $0.id == playingId }
-            : group.contains { $0.id == continueTarget?.id }
+        let isCurrent = group.first?.id == scrollTargetGroupId
         return Button {
+            selectedGroupId = group.first?.id
             chooseSource(group)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
@@ -1822,6 +1843,7 @@ struct SeriesDetailView: View {
             let seriesTitle = meta.title.isEmpty ? item.title : meta.title
             playTitle = "\(seriesTitle) · \(episodeShort(ep))"
             playingId = ep.id
+            selectedGroupId = targetGroup(for: ep).first?.id
             ProgressStore.saveLastPlayed(seriesKey: seriesKey, entry: ep)
             progressTick += 1
             showPlayer = true
