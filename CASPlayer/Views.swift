@@ -739,7 +739,8 @@ struct SeriesDetailView: View {
         var order: [String] = []
         var map: [String: [EpisodeEntry]] = [:]
         for ep in episodes {
-            let key = "\(ep.season ?? 0)-\(ep.episode ?? ep.id)"
+            // 电影正片多源归一张卡（点卡选源）；剧集按季-集归组
+            let key = meta.isMovie ? "movie" : "\(ep.season ?? 0)-\(ep.episode ?? ep.id)"
             if map[key] == nil { order.append(key) }
             map[key, default: []].append(ep)
         }
@@ -1105,7 +1106,9 @@ struct SeriesDetailView: View {
                 } else if episodes.isEmpty {
                     VStack(spacing: 6) {
                         if errorText == nil {
-                            Text("这部剧暂时没有可取用的集").foregroundStyle(.secondary)
+                            Text(meta.isMovie || item.mediaType == "movie"
+                                 ? "这部电影暂时没有可取用的源" : "这部剧暂时没有可取用的集")
+                                .foregroundStyle(.secondary)
                         }
                         if !debugKeys.isEmpty {
                             Text("调试：详情返回结构 \(debugKeys)")
@@ -1571,10 +1574,18 @@ struct SeriesDetailView: View {
 
     private var episodeSections: some View {
         let season = effectiveSeason
-        let groups = episodeGroups.filter { ($0.first?.season ?? 1) == season }
+        // 电影正片不分季：全部来源一组，标题「正片」，无季菜单/数字条
+        let groups = meta.isMovie ? episodeGroups
+            : episodeGroups.filter { ($0.first?.season ?? 1) == season }
         return ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 18) {
+                    if meta.isMovie {
+                        Text("正片").font(.system(size: 20, weight: .medium))
+                        Spacer()
+                        Text("\(episodes.count) 源")
+                            .font(.system(size: 15)).foregroundStyle(.secondary)
+                    } else {
                     Menu {
                         Picker("选择季", selection: Binding(
                             get: { effectiveSeason },
@@ -1625,10 +1636,12 @@ struct SeriesDetailView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    }
                 }
                 .frame(height: 28)
                 .padding(.horizontal, 16)
                 // 集数数字条：横向滚动，选中集高亮；点数字只定位到该集卡片，不播放
+                if !meta.isMovie {
                 ScrollViewReader { numProxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 8) {
@@ -1649,6 +1662,7 @@ struct SeriesDetailView: View {
                             }
                         }
                     }
+                }
                 }
                 // 集卡片独立 ScrollViewReader：点数字改 cardAnchorId，
                 // 这里 onChange 直接驱动缩略图横向滚动定位居中，
@@ -1774,6 +1788,7 @@ struct SeriesDetailView: View {
     }
 
     private func cardTitle(_ ep: EpisodeEntry) -> String {
+        if meta.isMovie { return "正片" }
         let num = ep.episode.map { String(format: "E%02d", $0) }
         if let num, let title = ep.episodeTitle, !title.isEmpty { return "\(num) · \(title)" }
         if let num { return num }
@@ -1790,6 +1805,7 @@ struct SeriesDetailView: View {
     }
 
     private func episodeShort(_ ep: EpisodeEntry) -> String {
+        if meta.isMovie { return "正片" }
         if let season = ep.season, let episode = ep.episode {
             return "S\(season)E\(episode) · 第\(episode)集"
         }
@@ -1841,7 +1857,7 @@ struct SeriesDetailView: View {
         // TMDB 背景与详情接口并行，不串行等待
         let tmdbTask = Task { await enrichFromTMDB(tmdbId: tmdbId) }
         do {
-            let detail = try await CasPool.shared.seriesDetail(tmdbId: tmdbId)
+            let detail = try await CasPool.shared.seriesDetail(tmdbId: tmdbId, mediaType: item.mediaType)
             let kept = meta
             meta = detail.meta
             if meta.backdropURL == nil { meta.backdropURL = kept.backdropURL }
@@ -1885,7 +1901,7 @@ struct SeriesDetailView: View {
     /// 填了 TMDB Key 才请求：补 backdrop（池子不给）与集剧照/集标题/集简介。
     private func enrichFromTMDB(tmdbId: Int) async {
         guard TMDB.apiKey != nil else { return }
-        guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: []) else { return }
+        guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: [], mediaType: item.mediaType) else { return }
         let backdropEnabled = Self.useTMDBBackdrop
         if backdropEnabled, meta.backdropURL == nil { meta.backdropURL = extra.backdropURL }
         if !extra.genres.isEmpty { meta.genres = extra.genres }
@@ -1898,7 +1914,7 @@ struct SeriesDetailView: View {
     }
 
     private func enrichEpisodesFromTMDB(tmdbId: Int) async {
-        guard TMDB.apiKey != nil, !episodes.isEmpty else { return }
+        guard TMDB.apiKey != nil, !episodes.isEmpty, !meta.isMovie else { return }
         let seasons = episodes.compactMap(\.season)
         guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: seasons) else { return }
         episodes = episodes.map { ep in

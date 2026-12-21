@@ -31,6 +31,9 @@ struct SeriesItem: Identifiable, Hashable, Codable {
     var year: String? = nil
     var inPool: Bool? = nil
     var episodesWithSource: Int? = nil
+    /// "movie" / "tv"：详情接口靠它区分同 tmdb_id 的电影与剧集
+    /// （安卓 seriesDetail(tmdbId, mediaType, season) 实证），缺失为 nil。
+    var mediaType: String? = nil
 }
 
 struct EpisodeEntry: Identifiable, Hashable {
@@ -62,6 +65,7 @@ struct SeriesMeta {
     var category: String? = nil
     var episodeCount: Int? = nil
     var seasonCount: Int? = nil
+    var isMovie: Bool = false
 }
 
 struct CasFile {
@@ -288,15 +292,27 @@ actor CasPool {
         throw CasPoolError.badResponse("搜索参数不被接受")
     }
 
-    func seriesDetail(tmdbId: Int) async throws -> (meta: SeriesMeta, episodes: [EpisodeEntry], debugKeys: String) {
-        let json: Any
-        do {
-            json = try await getJSON("/api/v1/series/\(tmdbId)")
-        } catch CasPoolError.http(let code, let body)
-            where code == 404 && body.contains("series not in pool") {
-            // catalog 里混有 TMDB 条目（in_pool=false），池子并无此剧
-            throw CasPoolError.notInPool
+    func seriesDetail(tmdbId: Int, mediaType: String? = nil) async throws -> (meta: SeriesMeta, episodes: [EpisodeEntry], debugKeys: String) {
+        // 电影与剧集共用 /series/{tmdb_id}，靠 media_type 区分（安卓
+        // seriesDetail(tmdbId, mediaType, season) 实证）：不带参默认按剧集查，
+        // 电影必 404「series not in pool」。条目带了类型就带参查；404 时换
+        // 另一类型再试一次（收藏旧数据/搜索条目可能没带类型），都 404 才算无源。
+        var attempts: [String?] = [mediaType]
+        for t in ["movie", "tv"] where t != mediaType { attempts.append(t) }
+        var json: Any?
+        var usedType: String?
+        for attempt in attempts {
+            do {
+                json = try await getJSON("/api/v1/series/\(tmdbId)",
+                                         query: attempt.map { ["media_type": $0] } ?? [:])
+                usedType = attempt
+                break
+            } catch CasPoolError.http(let code, let body)
+                where code == 404 && body.contains("series not in pool") {
+                continue
+            }
         }
+        guard let json else { throw CasPoolError.notInPool }
         let root = (json as? [String: Any]) ?? [:]
         let seriesDict = (root["series"] as? [String: Any]) ?? root
         var meta = SeriesMeta()
@@ -322,6 +338,9 @@ actor CasPool {
         meta.category = str(seriesDict, ["category_label", "category", "media_type"])
         meta.episodeCount = int(seriesDict, ["episodes_with_source", "episode_count", "total_episodes"])
         meta.seasonCount = int(seriesDict, ["season_count", "seasons_count", "total_seasons"])
+        let respType = str(seriesDict, ["media_type", "kind"]) ?? str(root, ["media_type", "kind"])
+        meta.isMovie = (respType ?? usedType) == "movie"
+            || (meta.category?.hasPrefix("movie") ?? false)
         var episodes: [EpisodeEntry] = []
         collectEpisodes(json, into: &episodes)
         // 同 entry_id 去重，保留第一条
@@ -492,18 +511,28 @@ actor CasPool {
             // 池子并无资源，点进去详情必 404，海报墙/搜索直接过滤
             let inPool = d["in_pool"] as? Bool
             let withSource = int(d, ["episodes_with_source"])
-            if inPool == false || withSource == 0 { return nil }
+            // media_type 区分电影/剧集，详情请求必须带；category 的
+            // movie_* 前缀也能判定。电影的 episodes_with_source 可能为 0
+            // （正片不算集），不能据此过滤，只认 in_pool=false。
+            let mediaType = str(d, ["media_type", "kind"])
+                ?? str(d, ["category"]).flatMap { $0.hasPrefix("movie") ? "movie" : nil }
+            if inPool == false || (withSource == 0 && mediaType != "movie") { return nil }
             let title = str(d, ["title", "name"]) ?? "未命名"
             let poster = str(d, ["poster_url", "poster"]).flatMap { URL(string: $0, relativeTo: CasPoolConfig.base)?.absoluteURL }
             var parts: [String] = []
             if let y = str(d, ["year"]) ?? int(d, ["year"]).map(String.init) { parts.append(y) }
-            if let c = int(d, ["episodes_with_source", "episode_count", "total_episodes"]) { parts.append("\(c) 集") }
-            if let cat = str(d, ["category_label", "category", "media_type"]) { parts.append(cat) }
+            if mediaType == "movie" {
+                parts.append("电影")
+            } else if let c = int(d, ["episodes_with_source", "episode_count", "total_episodes"]) {
+                parts.append("\(c) 集")
+            }
+            if let cat = str(d, ["category_label"]) { parts.append(cat) }
             return SeriesItem(id: rawId, tmdbId: tmdb, title: title, posterURL: poster,
                               subtitle: parts.joined(separator: " · "),
                               episodeCount: int(d, ["episodes_with_source", "episode_count", "total_episodes"]),
                               year: str(d, ["year"]) ?? int(d, ["year"]).map(String.init),
-                              inPool: inPool, episodesWithSource: withSource)
+                              inPool: inPool, episodesWithSource: withSource,
+                              mediaType: mediaType)
         }
         // rawCount/rawIds 是过滤前的条目：整页为空即到末页；rawIds 供上层
         // 做重复页检测（page 参数不被认/末页钳制时每页返回同一页）

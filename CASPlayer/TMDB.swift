@@ -37,10 +37,24 @@ enum TMDB {
         var episodes: [String: EpisodeInfo] = [:]  // "season-episode"
     }
 
-    /// 用 tmdb_id 拉剧集 backdrop 与各季集剧照/集标题/集简介；失败返回 nil，不影响主流程。
-    static func enrich(tmdbId: Int, seasons: [Int]) async -> Enrichment? {
+    /// 用 tmdb_id 拉 backdrop 与各季集剧照/集标题/集简介；失败返回 nil，不影响主流程。
+    /// 电影与剧集 tmdb_id 分开命名，必须走对应接口，否则拿到另一部作品的图。
+    static func enrich(tmdbId: Int, seasons: [Int], mediaType: String? = nil) async -> Enrichment? {
         guard let key = apiKey else { return nil }
         var result = Enrichment()
+        if mediaType == "movie" {
+            if let mv = await get("/3/movie/\(tmdbId)", key: key) {
+                if let path = mv["backdrop_path"] as? String, !path.isEmpty {
+                    result.backdropURL = URL(string: "https://image.tmdb.org/t/p/w1280\(path)")
+                }
+                result.genres = (mv["genres"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+                if let o = mv["overview"] as? String, !o.isEmpty { result.overview = o }
+                result.runtime = mv["runtime"] as? Int
+                if let v = mv["vote_average"] as? Double, v > 0 { result.score = v }
+                if let d = mv["release_date"] as? String, !d.isEmpty { result.firstAirDate = d }
+            }
+            return result
+        }
         if let tv = await get("/3/tv/\(tmdbId)?append=content_ratings", key: key) {
             if let path = tv["backdrop_path"] as? String, !path.isEmpty {
                 result.backdropURL = URL(string: "https://image.tmdb.org/t/p/w1280\(path)")
