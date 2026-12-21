@@ -81,11 +81,11 @@ jobs:
           done
           mkdir -p Payload
           cp -R "$APP" Payload/
-          zip -qry CASPlayer-1.04-unsigned.ipa Payload
-          ls -lh CASPlayer-1.04-unsigned.ipa
-          unzip -l CASPlayer-1.04-unsigned.ipa | head -20
+          zip -qry CASPlayer-1.05-unsigned.ipa Payload
+          ls -lh CASPlayer-1.05-unsigned.ipa
+          unzip -l CASPlayer-1.05-unsigned.ipa | head -20
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CASPlayer-1.04-unsigned-ipa
-          path: CASPlayer-1.04-unsigned.ipa
+          name: CASPlayer-1.05-unsigned-ipa
+          path: CASPlayer-1.05-unsigned.ipa
