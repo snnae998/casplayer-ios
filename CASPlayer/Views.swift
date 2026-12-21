@@ -1470,7 +1470,7 @@ struct SeriesDetailView: View {
         let season = effectiveSeason
         let groups = episodeGroups.filter { ($0.first?.season ?? 1) == season }
         return ScrollViewReader { proxy in
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 18) {
                     Menu {
                         Picker("选择季", selection: Binding(
@@ -1489,21 +1489,20 @@ struct SeriesDetailView: View {
                         }
                         .foregroundStyle(.primary)
                         .contentShape(Rectangle())
-                        .padding(.vertical, 4)
                     }
                     Spacer()
                     Button { pageCards(proxy, groups: groups, direction: -1) } label: {
                         Image(systemName: "arrow.left.to.line")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.secondary)
-                            .contentShape(Rectangle()).padding(6)
+                            .contentShape(Rectangle()).padding(.horizontal, 6)
                     }
                     .buttonStyle(.plain)
                     Button { pageCards(proxy, groups: groups, direction: 1) } label: {
                         Image(systemName: "arrow.right.to.line")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.secondary)
-                            .contentShape(Rectangle()).padding(6)
+                            .contentShape(Rectangle()).padding(.horizontal, 6)
                     }
                     .buttonStyle(.plain)
                     NavigationLink {
@@ -1520,10 +1519,10 @@ struct SeriesDetailView: View {
                     } label: {
                         Text("更多").font(.system(size: 15)).foregroundStyle(.secondary)
                             .contentShape(Rectangle())
-                            .padding(.vertical, 4)
                     }
                     .buttonStyle(.plain)
                 }
+                .frame(height: 28)
                 .padding(.horizontal, 16)
                 // 集数数字条：横向滚动，选中集高亮；点数字只定位到该集卡片，不播放
                 ScrollViewReader { numProxy in
@@ -1536,6 +1535,7 @@ struct SeriesDetailView: View {
                         }
                         .padding(.horizontal, 16)
                     }
+                    .frame(height: 35)
                     .id("numbers-\(season)")
                     .onAppear {
                         if let targetId = scrollTargetGroupId,
@@ -1628,7 +1628,7 @@ struct SeriesDetailView: View {
             selectedGroupId = group.first?.id
             chooseSource(group)
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .bottomLeading) {
                     AdaptiveRemoteImage(url: still, aspect: 16.0/9.0,
                                         placeholderIcon: "play.rectangle", fill: true)
@@ -1652,15 +1652,18 @@ struct SeriesDetailView: View {
                         .stroke(isCurrent ? Color.blue : Color.clear, lineWidth: 2.5)
                 )
                 Text(cardTitle(ep))
-                    .font(.system(size: 15, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
-                if let overview = ep.overview {
-                    Text(overview).font(.system(size: 13)).foregroundStyle(.secondary)
-                        .lineSpacing(2).lineLimit(2)
-                }
+                    .font(.system(size: 15, weight: .medium)).foregroundStyle(.primary)
+                    .lineLimit(1).frame(height: 20, alignment: .topLeading)
+                Text(ep.overview ?? "")
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                    .lineSpacing(2).lineLimit(2)
+                    .frame(height: 36, alignment: .topLeading)
                 Text(group.map(\.label).filter { !$0.isEmpty }.joined(separator: " / "))
                     .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    .frame(height: 16, alignment: .topLeading)
             }
-            .frame(width: 205, alignment: .leading)
+            .frame(width: 205, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .buttonStyle(.plain)
         .disabled(preparingId != nil)
