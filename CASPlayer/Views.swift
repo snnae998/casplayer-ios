@@ -1078,12 +1078,20 @@ struct SeriesDetailView: View {
         // 底端色不一致，容器下沿露一条可见分界。平段之后再渐变到 bottom。
         let screen = UIScreen.main.bounds
         let backdropBottom = backdropImageHeight(width: screen.width) + 36
-        let flat = min(0.85, max(0.55, (backdropBottom + 24) / max(screen.height, 1)))
-        return LinearGradient(stops: [
+        let flat = min(0.85, max(0.55, (backdropBottom + 60) / max(screen.height, 1)))
+        // 平段之后用 smoothstep 采样过渡到底色，平段末端斜率为 0，
+        // 不在过渡起点留折线
+        var stops: [Gradient.Stop] = [
             .init(color: pageTopColor, location: 0),
             .init(color: pageTopColor, location: flat),
-            .init(color: bottom, location: 1.0),
-        ], startPoint: .top, endPoint: .bottom)
+        ]
+        for i in 1...16 {
+            let f = Double(i) / 16
+            let s = f * f * (3 - 2 * f)
+            stops.append(.init(color: blended(pageTopColor, toward: bottom, s),
+                               location: flat + (1 - flat) * CGFloat(f)))
+        }
+        return LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
     }
 
     /// 简介文字色：参考图带主色调的灰粉色
