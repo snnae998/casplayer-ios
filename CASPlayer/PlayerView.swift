@@ -1,5 +1,6 @@
 import SwiftUI
 import KSPlayer
+import KSPlayerUI
 
 /// 自定义控件层（照 SenPlayer 播放界面）与 KSPlayer 之间的桥：
 /// SwiftUI 控件读状态、发命令，KSPlayer 自带工具栏/导航栏全部隐藏。

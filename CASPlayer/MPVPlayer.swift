@@ -1,6 +1,6 @@
 import Foundation
 import UIKit
-import Libmpv
+import libmpv
 
 /// mpv 内核（libmpv + MoltenVK/gpu-next + libdovi）：杜比视界正确解码，
 /// 不再像 KSPlayer 免费版那样 P5 发紫。控件层复用现有自绘控件，
