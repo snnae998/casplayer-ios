@@ -2153,7 +2153,6 @@ struct SettingsView: View {
             Color.clear.frame(height: 0).scrollOffsetMarker
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("设置").font(.system(size: 28, weight: .semibold))
                     Text("CAS Player · 播放设置与管理")
                         .font(.system(size: 13)).foregroundStyle(.secondary)
                 }
@@ -2292,8 +2291,7 @@ struct SettingsView: View {
         }
         .scrollTopBar("设置")
         .background(Color(uiColor: .systemBackground))
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("设置")
         .task { await reload() }
         .onAppear {
             Task {
