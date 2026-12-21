@@ -1097,18 +1097,20 @@ struct SeriesDetailView: View {
         }
     }
 
-    /// 背景清晰图的实际显示高度：按图片真实宽高比算，容器随内容收紧。
-    /// 横版图（16:9 约 0.56 倍宽）不再撑出 1.30 倍宽的模糊空区；
-    /// 竖版海报封顶 1.02 倍宽、按高 fit，两侧由模糊层填充，人脸完整。
-    /// 图片还没加载到时按横版 0.62 倍宽占位，加载完动画收紧/展开。
+    /// 背景大图高度：照参考图占约 0.55-0.65 倍屏高（393 宽约 1.25 倍宽），
+    /// 清晰图铺满填充（fill）而不是 fit——test10 用 fit，横版图只占
+    /// 容器上半截、下半截全是渐变空区，用户判定「上面大图后退了」。
+    /// 横版图加高会裁两侧，封顶到可见宽度不低于原图 56%，保两边人脸；
+    /// 竖版海报封顶 1.32 倍宽，裁底部不裁脸。
     private func backdropImageHeight(width: CGFloat) -> CGFloat {
         let img = backdropImage ?? posterImage
             ?? ImageDiskCache.memoryImage(meta.posterURL ?? item.posterURL)
-        guard let img, img.size.height > 0 else { return width * 0.80 }
+        guard let img, img.size.height > 0 else { return width * 1.10 }
         let aspect = img.size.width / img.size.height
-        // 参考图背景约半屏：横版图也撑到 0.80 倍宽（图下由主色渐变延展，
-        // 标题/评分压在渐变上），竖版海报封顶 1.08 倍宽完整显示不裁脸
-        return min(max(width / aspect, width * 0.80), width * 1.08)
+        if aspect >= 1 {
+            return min(width * 1.25, width / (0.56 * aspect))
+        }
+        return min(width * 1.32, width / aspect)
     }
 
     /// 沉浸背景：清晰图铺满到顶，图下沿起渐变淡出到页面底色，
@@ -1116,21 +1118,22 @@ struct SeriesDetailView: View {
     /// 图与标题之间不留模糊空区、无断层。
     private func immersiveBackdrop(width: CGFloat) -> some View {
         let imageHeight = backdropImageHeight(width: width)
-        // 渐变区：标题三行压在这里，底部完全淡到页面底色
-        let height = imageHeight + 96
+        // 渐变只做图下沿一小段淡出（36pt），不再留大片渐变空区；
+        // 标题紧跟图下沿、压在这段淡出上
+        let height = imageHeight + 36
         let imageBottom = imageHeight / height
         let fadeMask = LinearGradient(stops: [
             .init(color: .white, location: 0),
-            .init(color: .white, location: max(imageBottom - 0.22, 0)),
-            .init(color: .white.opacity(0.5), location: min(imageBottom + 0.12, 1)),
+            .init(color: .white, location: max(imageBottom - 0.10, 0)),
+            .init(color: .white.opacity(0.5), location: min(imageBottom + 0.05, 1)),
             .init(color: .clear, location: 1.0),
         ], startPoint: .top, endPoint: .bottom)
         // 渐变区再叠一层向底色过渡，保证标题文字可读（深/浅色都成立）
         let scrim = LinearGradient(stops: [
             .init(color: .clear, location: 0),
-            .init(color: .clear, location: max(imageBottom - 0.30, 0)),
+            .init(color: .clear, location: max(imageBottom - 0.14, 0)),
             .init(color: pageTopColor.opacity(0.55),
-                  location: min(imageBottom + 0.10, 1)),
+                  location: min(imageBottom + 0.04, 1)),
             .init(color: pageTopColor, location: 1.0),
         ], startPoint: .top, endPoint: .bottom)
         return ZStack(alignment: .top) {
@@ -1142,18 +1145,18 @@ struct SeriesDetailView: View {
             .clipped()
             .overlay(Color.black.opacity(0.25))
             .mask(fadeMask)
-            // 清晰层完整显示不裁切，只占图片自身高度：横版按宽 fit 铺满，
-            // 竖版按高 fit、两侧空缺由底层模糊海报填充，人脸不被裁掉一半
+            // 清晰层铺满大图框（fill）：图本身占满约半屏，
+            // 高度已按比例封顶保人脸，渐变只在下沿淡出
             if let backdropImage {
                 Image(uiImage: backdropImage)
-                    .resizable().scaledToFit()
+                    .resizable().scaledToFill()
                     .frame(width: width, height: imageHeight, alignment: .top)
                     .clipped()
                     .mask(fadeMask)
                     .transition(.opacity)
             } else {
                 CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
-                    image.resizable().scaledToFit()
+                    image.resizable().scaledToFill()
                 } placeholder: { Color.clear }
                 .frame(width: width, height: imageHeight, alignment: .top)
                 .clipped()
@@ -1168,7 +1171,7 @@ struct SeriesDetailView: View {
     /// 头图占位：高度与背景清晰图对齐（略收 6pt），标题随即压进
     /// 图下沿渐变区；玻璃按钮浮在图上。
     private func header(width: CGFloat) -> some View {
-        let height = backdropImageHeight(width: width) - 6
+        let height = backdropImageHeight(width: width) - 14
         return ZStack(alignment: .top) {
             Color.clear.frame(width: width, height: height)
             HStack(spacing: 12) {
@@ -1593,7 +1596,7 @@ struct SeriesDetailView: View {
                 ZStack(alignment: .bottomLeading) {
                     AdaptiveRemoteImage(url: still, aspect: 16.0/9.0,
                                         placeholderIcon: "play.rectangle", fill: true)
-                    .frame(width: 220)
+                    .frame(width: 220, height: 124)
                     if group.contains(where: { $0.id == playingId }) {
                         Image(systemName: "speaker.wave.2.fill")
                             .foregroundStyle(.white).padding(6)
@@ -2674,7 +2677,7 @@ struct SeasonEpisodeListView: View {
                     AdaptiveRemoteImage(url: ep.stillURL ?? fallbackStillURL,
                                         aspect: 16.0/9.0,
                                         placeholderIcon: "play.rectangle", fill: true)
-                    .frame(width: 150)
+                    .frame(width: 150, height: 84)
                     if isPlaying {
                         Image(systemName: "speaker.wave.2.fill")
                             .foregroundStyle(.white).padding(6)
