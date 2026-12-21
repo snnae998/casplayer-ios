@@ -113,6 +113,32 @@ actor CasPool {
 
     var isAuthorized: Bool { refreshToken != nil }
 
+    // 片池请求用 App 自有 UA：旧版借用的 Chrome/87 Windows UA 疑被宝塔 WAF
+    // 新规则拦截（真机设备码 403，安卓版 OkHttp 默认 UA 正常）。403 且非 JSON
+    // 业务错误时，安全请求（设备码申请/GET）换 iOS Safari UA 重试一次；
+    // refresh/令牌轮询绝不重试（防轮换重放吊销，指南 §7.2）。
+    static let appUA = "CASPlayer/1.01 (iOS)"
+    static let safariUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+
+    private func send(_ request: URLRequest, retry403: Bool = false) async throws -> (Data, URLResponse) {
+        var req = request
+        req.setValue(Self.appUA, forHTTPHeaderField: "User-Agent")
+        if req.value(forHTTPHeaderField: "Accept") == nil {
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+        }
+        let (data, resp) = try await send(req, retry403: true)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let body = String(data: data, encoding: .utf8) ?? ""
+        let isJSON = body.trimmingCharacters(in: .whitespaces).hasPrefix("{")
+        if retry403 && code == 403 && !isJSON {
+            var req2 = request
+            req2.setValue(Self.safariUA, forHTTPHeaderField: "User-Agent")
+            req2.setValue("application/json", forHTTPHeaderField: "Accept")
+            return try await Net.data(for: req2)
+        }
+        return (data, resp)
+    }
+
     func logout() {
         Keychain.delete("caspool_access")
         Keychain.delete("caspool_refresh")
@@ -149,7 +175,7 @@ actor CasPool {
             "client_id": CasPoolConfig.clientID,
             "scope": CasPoolConfig.scopes,
         ])
-        let (data, resp) = try await Net.data(for: req)
+        let (data, resp) = try await send(req, retry403: true)
         try check(resp, data)
         return try JSONDecoder().decode(DeviceCode.self, from: data)
     }
@@ -165,7 +191,7 @@ actor CasPool {
             "client_id": CasPoolConfig.clientID,
         ].map { "\($0.key)=\(formEscape($0.value))" }.joined(separator: "&")
         req.httpBody = Data(body.utf8)
-        let (data, resp) = try await Net.data(for: req)
+        let (data, resp) = try await send(req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 200 {
             let token = try JSONDecoder().decode(TokenResponse.self, from: data)
@@ -201,7 +227,7 @@ actor CasPool {
                 "client_id": CasPoolConfig.clientID,
             ].map { "\($0.key)=\(self.formEscape($0.value))" }.joined(separator: "&")
             req.httpBody = Data(body.utf8)
-            let (data, resp) = try await Net.data(for: req)
+            let (data, resp) = try await send(req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard code == 200 else {
                 // 刷新失败即清令牌，不重试旧 refresh
@@ -227,7 +253,7 @@ actor CasPool {
         var req = URLRequest(url: comps.url!)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Bearer \(try await validAccessToken())", forHTTPHeaderField: "Authorization")
-        let (data, resp) = try await Net.data(for: req)
+        let (data, resp) = try await send(req, retry403: true)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 && retryOn401 {
             // access 可能提前失效：强制过期后单飞刷新重放一次
@@ -340,7 +366,7 @@ actor CasPool {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["entry_id": entryId])
-        let (data, resp) = try await Net.data(for: req)
+        let (data, resp) = try await send(req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let body = String(data: data, encoding: .utf8) ?? ""
 
@@ -386,7 +412,7 @@ actor CasPool {
         var req = URLRequest(url: url)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, resp) = try await Net.data(for: req)
+        let (data, resp) = try await send(req, retry403: true)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let body = String(data: data, encoding: .utf8) ?? ""
         if let cas = try? parseCas(body) { return cas }
@@ -395,7 +421,7 @@ actor CasPool {
            CasPoolConfig.base.appendingPathComponent(path) != url {
             var req2 = URLRequest(url: CasPoolConfig.base.appendingPathComponent(path))
             req2.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            let (data2, resp2) = try await Net.data(for: req2)
+            let (data2, resp2) = try await send(req2, retry403: true)
             let body2 = String(data: data2, encoding: .utf8) ?? ""
             if let cas = try? parseCas(body2) { return cas }
             throw CasPoolError.http((resp2 as? HTTPURLResponse)?.statusCode ?? 0, body2)
