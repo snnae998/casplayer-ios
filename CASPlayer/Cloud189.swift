@@ -462,16 +462,39 @@ actor Cloud189 {
         return result
     }
 
-    /// 清空个人空间回收站（CLEAR_RECYCLE 批量任务，等待完成才报成功）。
+    /// 清空个人空间回收站：一键清空任务 type=EMPTY_RECYCLE（taskInfos=[]）。
+    /// 旧代码误用 CLEAR_RECYCLE+[]：那是按 taskInfos 逐个永久删，空列表等于
+    /// 什么都不删却报成功（真机「清空无效」根因）。等待任务完成才报成功，
+    /// 服务端报错带原文，不静默。
     private func clearRecycleBin() async -> String {
-        if let r = try? await signedPlainRequest(
-            "https://api.cloud.189.cn/batch/createBatchTask.action",
-            form: ["type": "CLEAR_RECYCLE", "taskInfos": "[]"]),
-           let taskId = r["taskId"] {
-            await waitBatchTask(type: "CLEAR_RECYCLE", taskId: "\(taskId)")
-            return "回收站已清空"
+        do {
+            let r = try await signedPlainRequest(
+                "https://api.cloud.189.cn/batch/createBatchTask.action",
+                form: ["type": "EMPTY_RECYCLE", "taskInfos": "[]"])
+            if let code = (r["res_code"] as? NSNumber)?.intValue, code != 0 {
+                return "清空回收站失败：\(Self.serverDetail(r))"
+            }
+            guard let taskId = r["taskId"] else {
+                return "清空回收站失败：天翼未返回任务\(Self.serverDetail(r).isEmpty ? "" : "（\(Self.serverDetail(r))）")"
+            }
+            if await waitBatchTaskDone(type: "EMPTY_RECYCLE", taskId: "\(taskId)") {
+                return "回收站已清空"
+            }
+            return "清空回收站失败：任务未完成，请稍后再试"
+        } catch {
+            return "清空回收站失败：\(error.localizedDescription)"
         }
-        return "清空回收站失败：天翼未返回任务"
+    }
+
+    private func waitBatchTaskDone(type: String, taskId: String) async -> Bool {
+        for _ in 0..<30 {
+            guard let r = try? await signedPlainRequest(
+                "https://api.cloud.189.cn/batch/checkBatchTask.action",
+                form: ["type": type, "taskId": taskId]) else { return false }
+            if (r["taskStatus"] as? NSNumber)?.intValue == 4 { return true }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        return false
     }
 
     /// 安卓 runOnce 等价触发（iOS 无后台定时）：过期清理 + 回收站间隔到期清理。
