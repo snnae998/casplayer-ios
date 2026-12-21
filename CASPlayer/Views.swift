@@ -726,6 +726,12 @@ struct SeriesDetailView: View {
     @State private var startTime: TimeInterval = 0
     @State private var sourceChoices: [EpisodeEntry] = []
     @State private var showSourcePicker = false
+    /// 外部播放：底部弹层选播放器（Infuse/nPlayer/VLC/SenPlayer），取直链后 URL scheme 跳转。
+    @State private var showExternalPicker = false
+    @State private var externalEntry: EpisodeEntry?
+    @State private var externalRemember = false
+    /// 来源选择是给外部播放用的（选完来源再弹播放器选择，不直接内播）。
+    @State private var externalForSourcePicker = false
     @State private var progressTick = 0
     /// 详情页当前选中的季（nil = 跟随上次播放集所在季/第一季）。
     @State private var selectedSeason: Int?
@@ -921,6 +927,7 @@ struct SeriesDetailView: View {
             }
         }
         .modifier(HideTabBar())
+        .overlay { externalPickerOverlay }
         .sheet(isPresented: $showSearch) {
             NavigationView { SearchView(state: searchState) }
                 .navigationViewStyle(.stack)
@@ -929,7 +936,14 @@ struct SeriesDetailView: View {
         .confirmationDialog("选择来源", isPresented: $showSourcePicker, titleVisibility: .visible) {
             ForEach(sourceChoices) { ep in
                 Button(ep.label.isEmpty ? ep.name : ep.label) {
-                    Task { await play(ep) }
+                    if externalForSourcePicker {
+                        externalForSourcePicker = false
+                        externalEntry = ep
+                        externalRemember = ExternalPlayerPrefs.defaultId != nil
+                        withAnimation(.easeInOut(duration: 0.25)) { showExternalPicker = true }
+                    } else {
+                        Task { await play(ep) }
+                    }
                 }
             }
             Button("取消", role: .cancel) {}
@@ -1241,7 +1255,7 @@ struct SeriesDetailView: View {
                     }
                     .padding(.horizontal, 24)
                 } else {
-                    continueButton
+                    playRow
                     iconRow
                     if let overview = meta.overview {
                         Text(overviewPrefix + overview)
@@ -1630,12 +1644,46 @@ struct SeriesDetailView: View {
                 .background(Color.white, in: Capsule())
                 .foregroundStyle(.black)
                 .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
-                .padding(.horizontal, 32)
         }
         .buttonStyle(.plain)
         .disabled(preparingId != nil || target == nil || playing != nil)
         .opacity(preparingId != nil || target == nil ? 0.5 : 1)
         .id(progressTick)
+    }
+
+    /// 播放键缩短 + 外部播放键并排（照用户设计图：两个白色胶囊）。
+    private var playRow: some View {
+        HStack(spacing: 12) {
+            continueButton
+            Button {
+                guard let target = displayTarget else { return }
+                let group = targetGroup(for: target)
+                if group.count == 1 {
+                    externalEntry = group[0]
+                    externalRemember = ExternalPlayerPrefs.defaultId != nil
+                    withAnimation(.easeInOut(duration: 0.25)) { showExternalPicker = true }
+                } else {
+                    externalForSourcePicker = true
+                    sourceChoices = group
+                    showSourcePicker = true
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.up.right.circle")
+                        .font(.system(size: 17, weight: .semibold))
+                    Text("外部播放")
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                .frame(width: 128, height: 56)
+                .background(Color.white, in: Capsule())
+                .foregroundStyle(.black)
+                .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+            }
+            .buttonStyle(.plain)
+            .disabled(preparingId != nil || displayTarget == nil)
+            .opacity(preparingId != nil || displayTarget == nil ? 0.5 : 1)
+        }
+        .padding(.horizontal, 32)
     }
 
     /// 图标排：只放有真实功能的（已看勾选、收藏）。
@@ -1646,17 +1694,23 @@ struct SeriesDetailView: View {
                     watchedIds = WatchedStore.toggle(seriesKey: seriesKey, entryId: target.id)
                 }
             } label: {
-                Image(systemName: isTargetWatched ? "checkmark.circle.fill" : "checkmark.circle")
-                    .font(.system(size: 25, weight: .light))
-                    .foregroundStyle(isTargetWatched ? Color.blue : Color.secondary)
+                HStack(spacing: 6) {
+                    Image(systemName: isTargetWatched ? "checkmark.circle.fill" : "checkmark.circle")
+                        .font(.system(size: 25, weight: .light))
+                    Text("已看").font(.system(size: 15))
+                }
+                .foregroundStyle(isTargetWatched ? Color.blue : Color.secondary)
             }
             .buttonStyle(.plain)
             Button {
                 isFavorite = FavoritesStore.toggle(item)
             } label: {
-                Image(systemName: isFavorite ? "heart.fill" : "heart")
-                    .font(.system(size: 25, weight: .light))
-                    .foregroundStyle(isFavorite ? Color.red : Color.secondary)
+                HStack(spacing: 6) {
+                    Image(systemName: isFavorite ? "heart.fill" : "heart")
+                        .font(.system(size: 25, weight: .light))
+                    Text("收藏").font(.system(size: 15))
+                }
+                .foregroundStyle(isFavorite ? Color.red : Color.secondary)
             }
             .buttonStyle(.plain)
         }
@@ -1920,6 +1974,7 @@ struct SeriesDetailView: View {
     }
 
     private func chooseSource(_ group: [EpisodeEntry]) {
+        externalForSourcePicker = false
         if group.count == 1 {
             Task { await play(group[0]) }
         } else {
@@ -2073,6 +2128,163 @@ struct SeriesDetailView: View {
         Task { await play(ep, resumeAt: lastPlayTime, isReconnect: true) }
     }
 
+    // MARK: - 外部播放（照用户设计图：底部弹层四播放器 + 记住默认 + 取消）
+
+    @ViewBuilder
+    private var externalPickerOverlay: some View {
+        if showExternalPicker {
+            ZStack(alignment: .bottom) {
+                Color.black.opacity(0.35).ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.25)) { showExternalPicker = false }
+                    }
+                VStack(spacing: 0) {
+                    Capsule().fill(Color.secondary.opacity(0.4))
+                        .frame(width: 40, height: 5)
+                        .padding(.top, 8).padding(.bottom, 14)
+                    Text("外部播放").font(.system(size: 18, weight: .semibold))
+                    Text("选择播放器打开当前剧集")
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                    HStack(spacing: 0) {
+                        ForEach(ExternalPlayerPrefs.players, id: \.id) { player in
+                            Button {
+                                openExternal(player)
+                            } label: {
+                                VStack(spacing: 8) {
+                                    externalPlayerIcon(player.id)
+                                    Text(player.name)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.primary)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.top, 22).padding(.horizontal, 12)
+                    HStack {
+                        Text("记住本次选择为默认").font(.system(size: 15))
+                        Spacer()
+                        Toggle("", isOn: $externalRemember).labelsHidden()
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 14)
+                    .background(Color(.secondarySystemBackground),
+                                in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 16).padding(.top, 22)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.25)) { showExternalPicker = false }
+                    } label: {
+                        Text("取消")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity).frame(height: 52)
+                            .background(Color(.secondarySystemBackground),
+                                        in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 20)
+                }
+                .background(Color(.systemBackground),
+                            in: RoundedRectangle(cornerRadius: 28))
+                .padding(.horizontal, 8).padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+    }
+
+    /// 四个播放器图标（白圆角方底 + 各自标志色播放形，照设计图）。
+    private func externalPlayerIcon(_ id: String) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 16).fill(Color.white)
+                .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+            switch id {
+            case "infuse":
+                Image(systemName: "play.fill")
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundStyle(LinearGradient(
+                        colors: [.orange, .red], startPoint: .top, endPoint: .bottom))
+            case "nplayer":
+                VStack(spacing: 0) {
+                    Color.yellow; Color.green; Color.cyan; Color.red
+                }
+                .frame(width: 38, height: 38)
+                .mask(Image(systemName: "play.fill")
+                    .font(.system(size: 38, weight: .bold)))
+            case "vlc":
+                ZStack {
+                    Image(systemName: "cone.fill")
+                        .font(.system(size: 40))
+                        .foregroundStyle(.orange)
+                    VStack(spacing: 5) {
+                        Capsule().fill(Color.white).frame(width: 22, height: 4)
+                        Capsule().fill(Color.white).frame(width: 30, height: 4)
+                    }
+                    .offset(y: 4)
+                }
+            default: // senplayer
+                Image(systemName: "play.fill")
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundStyle(LinearGradient(
+                        colors: [.purple, .pink, .orange],
+                        startPoint: .leading, endPoint: .trailing))
+            }
+        }
+        .frame(width: 64, height: 64)
+    }
+
+    private func openExternal(_ player: ExternalPlayerPrefs.Player) {
+        guard let ep = externalEntry else { return }
+        if externalRemember {
+            ExternalPlayerPrefs.defaultId = player.id
+        } else {
+            ExternalPlayerPrefs.defaultId = nil
+        }
+        withAnimation(.easeInOut(duration: 0.25)) { showExternalPicker = false }
+        Task { await playExternal(ep, player: player) }
+    }
+
+    /// 外部播放：同内播取直链（还原/复用逻辑不变），拿到直链后 URL scheme 跳转。
+    private func playExternal(_ ep: EpisodeEntry, player: ExternalPlayerPrefs.Player) async {
+        preparingId = ep.id
+        errorText = nil
+        defer { preparingId = nil }
+        do {
+            guard await Cloud189.shared.hasCredentials else {
+                errorText = "请先到「设置」填写天翼账号密码（只存手机本地）"
+                return
+            }
+            let cas: CasFile
+            do { cas = try await CasPool.shared.issueCas(entryId: ep.id) }
+            catch { throw StageError(stage: "取CAS", underlying: error) }
+            let restored: Cloud189.RestoredFile
+            do { restored = try await Cloud189.shared.restoreAndPlayURL(cas) }
+            catch let e as StageError { throw e }
+            catch { throw StageError(stage: "天翼秒传还原", underlying: error) }
+            let seriesTitle = meta.title.isEmpty ? item.title : meta.title
+            let title = "\(seriesTitle) · \(episodeShort(ep))"
+            let position = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)?.current ?? 0
+            guard let url = ExternalPlayerPrefs.makeURL(
+                playerId: player.id, stream: restored.url,
+                title: title, position: position > 10 ? position : 0) else {
+                errorText = "无法生成 \(player.name) 跳转链接"
+                return
+            }
+            UIApplication.shared.open(url) { opened in
+                if opened {
+                    ProgressStore.saveLastPlayed(seriesKey: seriesKey, entry: ep)
+                    selectedGroupId = targetGroup(for: ep).first?.id
+                    progressTick += 1
+                    if let notice = restored.notice { errorText = notice }
+                } else {
+                    errorText = "打不开 \(player.name)，请确认已安装"
+                }
+            }
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
     private func play(_ ep: EpisodeEntry, resumeAt: TimeInterval? = nil, isReconnect: Bool = false) async {
         if !isReconnect { reconnectedEntryId = nil }
         let inPlayer = showPlayer
@@ -2113,6 +2325,55 @@ struct SeriesDetailView: View {
         } catch {
             errorText = error.localizedDescription
             if inPlayer { playerNotice = error.localizedDescription }
+        }
+    }
+}
+
+/// 外部播放器：URL scheme 跳转（scheme 均经官方/公开文档核实）。
+/// Infuse: infuse://x-callback-url/play?url=&position=&filename=（Firecore 官方 API）
+/// nPlayer: nplayer- 前缀拼原链接（nplayer-https://…）
+/// VLC: vlc-x-callback://x-callback-url/stream?url=
+/// SenPlayer: senplayer://x-callback-url/play?url=
+enum ExternalPlayerPrefs {
+    struct Player { let id: String; let name: String }
+    static let players = [
+        Player(id: "infuse", name: "Infuse"),
+        Player(id: "nplayer", name: "nPlayer"),
+        Player(id: "vlc", name: "VLC"),
+        Player(id: "senplayer", name: "SenPlayer"),
+    ]
+    static var defaultId: String? {
+        get { UserDefaults.standard.string(forKey: "external_player_default") }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue, forKey: "external_player_default")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "external_player_default")
+            }
+        }
+    }
+    private static func encode(_ s: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+    static func makeURL(playerId: String, stream: URL, title: String,
+                        position: TimeInterval) -> URL? {
+        let raw = stream.absoluteString
+        switch playerId {
+        case "infuse":
+            var s = "infuse://x-callback-url/play?url=\(encode(raw))"
+            if position > 0 { s += "&position=\(Int(position))" }
+            s += "&filename=\(encode(title))"
+            return URL(string: s)
+        case "nplayer":
+            return URL(string: "nplayer-" + raw)
+        case "vlc":
+            return URL(string: "vlc-x-callback://x-callback-url/stream?url=\(encode(raw))")
+        case "senplayer":
+            return URL(string: "senplayer://x-callback-url/play?url=\(encode(raw))")
+        default:
+            return nil
         }
     }
 }

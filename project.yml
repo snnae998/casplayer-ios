@@ -20,7 +20,7 @@ targets:
       properties:
         CFBundleDisplayName: CASPlayer
         CFBundleShortVersionString: "1.04"
-        CFBundleVersion: "45"
+        CFBundleVersion: "46"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -28,6 +28,12 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        LSApplicationQueriesSchemes:
+          - infuse
+          - nplayer-http
+          - nplayer-https
+          - vlc-x-callback
+          - senplayer
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     settings:
