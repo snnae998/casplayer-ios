@@ -1073,8 +1073,17 @@ struct SeriesDetailView: View {
         let bottom = colorScheme == .dark
             ? blended(tintColor, toward: .black, 0.80)
             : blended(tintColor, toward: .white, 0.84)
-        return LinearGradient(colors: [pageTopColor, bottom],
-                              startPoint: .top, endPoint: .bottom)
+        // 大图下沿以下一小段内页面底色与 scrim 收尾色严格同色（pageTopColor
+        // 平段盖过大图容器底边），否则页面渐变在该高度已变浅、与 scrim
+        // 底端色不一致，容器下沿露一条可见分界。平段之后再渐变到 bottom。
+        let screen = UIScreen.main.bounds
+        let backdropBottom = backdropImageHeight(width: screen.width) + 36
+        let flat = min(0.85, max(0.55, (backdropBottom + 24) / max(screen.height, 1)))
+        return LinearGradient(stops: [
+            .init(color: pageTopColor, location: 0),
+            .init(color: pageTopColor, location: flat),
+            .init(color: bottom, location: 1.0),
+        ], startPoint: .top, endPoint: .bottom)
     }
 
     /// 简介文字色：参考图带主色调的灰粉色
@@ -1135,31 +1144,26 @@ struct SeriesDetailView: View {
         let imageBottom = imageHeight / height
         // 多段平滑曲线（smoothstep 近似）淡出：单段线性+中途跳变会在
         // 衔接处留可见分界/色带，参考图是图下部渐渐融入底色无痕
-        let fadeStart = max(imageBottom - 0.40, 0)
-        func loc(_ f: CGFloat) -> CGFloat { fadeStart + (1 - fadeStart) * f }
-        let fadeMask = LinearGradient(stops: [
-            .init(color: .white, location: 0),
-            .init(color: .white, location: fadeStart),
-            .init(color: .white.opacity(0.94), location: loc(0.18)),
-            .init(color: .white.opacity(0.82), location: loc(0.36)),
-            .init(color: .white.opacity(0.64), location: loc(0.52)),
-            .init(color: .white.opacity(0.42), location: loc(0.68)),
-            .init(color: .white.opacity(0.22), location: loc(0.82)),
-            .init(color: .white.opacity(0.08), location: loc(0.93)),
-            .init(color: .clear, location: 1.0),
-        ], startPoint: .top, endPoint: .bottom)
-        // scrim 与页面主色底色同色、多段平滑增浓，衔接处无色差无硬线
-        let scrim = LinearGradient(stops: [
-            .init(color: .clear, location: 0),
-            .init(color: .clear, location: fadeStart),
-            .init(color: pageTopColor.opacity(0.10), location: loc(0.20)),
-            .init(color: pageTopColor.opacity(0.26), location: loc(0.38)),
-            .init(color: pageTopColor.opacity(0.46), location: loc(0.54)),
-            .init(color: pageTopColor.opacity(0.68), location: loc(0.70)),
-            .init(color: pageTopColor.opacity(0.86), location: loc(0.84)),
-            .init(color: pageTopColor.opacity(0.96), location: loc(0.94)),
-            .init(color: pageTopColor, location: 1.0),
-        ], startPoint: .top, endPoint: .bottom)
+        let fadeStart = max(imageBottom - 0.44, 0)
+        // mask 与 scrim 用同一条 smoothstep 曲线且 alpha 严格互补
+        // （scrim = 1 - mask），合成结果恒为 图*a + 底色*(1-a)；
+        // 两条曲线不互补会在过渡带叠出色带。smoothstep 两端斜率为 0，
+        // fade 起点与容器底边都没有斜率突变，不留横线。28 段采样
+        // 避免分段线性折点。
+        let steps = 28
+        var maskStops: [Gradient.Stop] = [.init(color: .white, location: 0)]
+        var scrimStops: [Gradient.Stop] = [.init(color: .clear, location: 0)]
+        for i in 0...steps {
+            let f = Double(i) / Double(steps)
+            let s = f * f * (3 - 2 * f)  // smoothstep
+            let location = fadeStart + (1 - fadeStart) * CGFloat(f)
+            maskStops.append(.init(color: .white.opacity(1 - s), location: location))
+            scrimStops.append(.init(color: pageTopColor.opacity(s), location: location))
+        }
+        let fadeMask = LinearGradient(stops: maskStops,
+                                      startPoint: .top, endPoint: .bottom)
+        let scrim = LinearGradient(stops: scrimStops,
+                                   startPoint: .top, endPoint: .bottom)
         return ZStack(alignment: .top) {
             CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
                 image.resizable().scaledToFill()
