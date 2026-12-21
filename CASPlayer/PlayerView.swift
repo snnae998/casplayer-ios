@@ -3,12 +3,33 @@ import KSPlayer
 
 /// 自定义控件层（照 SenPlayer 播放界面）与 KSPlayer 之间的桥：
 /// SwiftUI 控件读状态、发命令，KSPlayer 自带工具栏/导航栏全部隐藏。
+/// 双内核统一接口：KSPlayer / mpv 都实现，控件层不感知内核。
+protocol PlayerEngine: AnyObject {
+    var mediaURL: URL? { get set }
+    var mediaTitle: String { get set }
+    var startTime: TimeInterval { get set }
+    var onProgress: ((TimeInterval, TimeInterval) -> Void)? { get set }
+    var onEnded: (() -> Void)? { get set }
+    var onError: (() -> Void)? { get set }
+    var onTap: (() -> Void)? { get set }
+    var control: PlayerControl? { get set }
+    func load(url: URL, title: String)
+    func resumePlayback()
+    func pausePlayback()
+    func seekPlayback(to time: TimeInterval)
+    func setPlaybackRate(_ rate: Float)
+    func audioTrackList() -> [(name: String, enabled: Bool)]
+    func selectAudioTrack(_ index: Int)
+    func subtitleList() -> [(name: String, selected: Bool)]
+    func selectSubtitle(_ index: Int?)
+}
+
 final class PlayerControl: ObservableObject {
     @Published var isPlaying = true
     @Published var current: TimeInterval = 0
     @Published var total: TimeInterval = 0
     @Published var rate: Double = 1
-    weak var vc: KSPlayerViewController?
+    weak var vc: PlayerEngine?
 
     func togglePlay() {
         if isPlaying { vc?.pausePlayback() } else { vc?.resumePlayback() }
@@ -35,35 +56,40 @@ struct PlayerView: UIViewControllerRepresentable {
     var onError: (() -> Void)? = nil
     var onTap: (() -> Void)? = nil
 
-    func makeUIViewController(context: Context) -> KSPlayerViewController {
-        let vc = KSPlayerViewController()
-        vc.mediaURL = url
-        vc.mediaTitle = title
-        vc.startTime = startTime
-        vc.control = control
-        control?.vc = vc
-        vc.onProgress = onProgress
-        vc.onEnded = onEnded
-        vc.onError = onError
-        vc.onTap = onTap
-        return vc
+    func makeUIViewController(context: Context) -> UIViewController {
+        // 设置页选内核：默认 mpv（杜比视界正确解码），可切回 KSPlayer
+        let engine: PlayerEngine & UIViewController =
+            PlaybackPrefs.engine == "ksplayer"
+                ? KSPlayerViewController()
+                : MPVPlayerViewController()
+        engine.mediaURL = url
+        engine.mediaTitle = title
+        engine.startTime = startTime
+        engine.control = control
+        control?.vc = engine
+        engine.onProgress = onProgress
+        engine.onEnded = onEnded
+        engine.onError = onError
+        engine.onTap = onTap
+        return engine
     }
 
-    func updateUIViewController(_ uiViewController: KSPlayerViewController, context: Context) {
-        uiViewController.control = control
-        control?.vc = uiViewController
-        uiViewController.onProgress = onProgress
-        uiViewController.onEnded = onEnded
-        uiViewController.onError = onError
-        uiViewController.onTap = onTap
-        if uiViewController.mediaURL != url {
-            uiViewController.startTime = startTime
-            uiViewController.load(url: url, title: title)
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
+        guard let engine = uiViewController as? PlayerEngine else { return }
+        engine.control = control
+        control?.vc = engine
+        engine.onProgress = onProgress
+        engine.onEnded = onEnded
+        engine.onError = onError
+        engine.onTap = onTap
+        if engine.mediaURL != url {
+            engine.startTime = startTime
+            engine.load(url: url, title: title)
         }
     }
 }
 
-final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegate {
+final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegate, PlayerEngine {
     var mediaURL: URL?
     var mediaTitle: String = ""
     var startTime: TimeInterval = 0

@@ -69,6 +69,9 @@ enum PlaybackPrefs {
         let v = UserDefaults.standard.double(forKey: "long_press_rate"); return v > 0 ? v : 2.0
     }
     static var sleepMinutes: Int { UserDefaults.standard.integer(forKey: "sleep_timer_minutes") }
+    /// 播放内核：默认 mpv（杜比视界正确解码），可切 KSPlayer。
+    static var engine: String { UserDefaults.standard.string(forKey: "player_engine") ?? "mpv" }
+    static func engineLabel(_ v: String) -> String { v == "ksplayer" ? "KSPlayer" : "mpv" }
     static func rateLabel(_ v: Double) -> String {
         v == 1 ? "1.0x" : String(format: "%.2gx", v)
     }
@@ -2418,6 +2421,7 @@ struct SettingsView: View {
     @AppStorage("default_rate") private var defaultRate = 1.0
     @AppStorage("long_press_rate") private var longPressRate = 2.0
     @AppStorage("sleep_timer_minutes") private var sleepMinutes = 0
+    @AppStorage("player_engine") private var playerEngine = "mpv"
     @State private var cacheSize: Int64 = 0
     @State private var confirmClearCache = false
     @State private var sweepStatus = ""
@@ -2483,7 +2487,15 @@ struct SettingsView: View {
                     }
                 }
 
-                section("播放器", footer: "长按画面临时倍速，松开恢复默认倍速") {
+                section("播放器", footer: "mpv 内核杜比视界正确解码；KSPlayer 走苹果硬解更省电。长按画面临时倍速，松开恢复默认倍速") {
+                    NavigationLink {
+                        EngineEditView(playerEngine: $playerEngine)
+                    } label: {
+                        navRow("play.rectangle.fill", .red, "播放内核",
+                               PlaybackPrefs.engineLabel(playerEngine))
+                    }
+                    .buttonStyle(.plain)
+                    divider
                     toggleRow("forward.end.fill", .green, "自动播放下一集", $autoNext)
                     divider
                     toggleRow("captions.bubble.fill", .orange, "字幕默认开启", $subtitleDefault)
@@ -2545,7 +2557,8 @@ struct SettingsView: View {
                     infoRow("info.circle.fill", .blue, "版本",
                             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
                     divider
-                    infoRow("play.rectangle.fill", .green, "播放内核", "KSPlayer")
+                    infoRow("play.rectangle.fill", .green, "播放内核",
+                            PlaybackPrefs.engineLabel(playerEngine))
                 }
             }
             .padding(.horizontal, 16)
@@ -3118,6 +3131,42 @@ struct AppearanceEditView: View {
         }
         .navigationTitle("外观主题")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 播放内核二级页：mpv / KSPlayer 双内核，下次打开播放器生效。
+struct EngineEditView: View {
+    @Binding var playerEngine: String
+    var body: some View {
+        Form {
+            Section {
+                pickRow("mpv", "杜比视界/HDR 正确解码，字幕与兼容性强",
+                        selected: playerEngine != "ksplayer") { playerEngine = "mpv" }
+                pickRow("KSPlayer", "苹果硬解更省电，杜比视界 P5 可能发紫",
+                        selected: playerEngine == "ksplayer") { playerEngine = "ksplayer" }
+            } footer: {
+                Text("切换后下次打开播放器生效，正在播的不受影响。")
+            }
+        }
+        .navigationTitle("播放内核")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+    private func pickRow(_ label: String, _ detail: String, selected: Bool,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label).foregroundColor(Color(uiColor: .label))
+                    Text(detail).font(.footnote)
+                        .foregroundColor(Color(uiColor: .secondaryLabel))
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").foregroundColor(.blue)
+                        .font(.body.weight(.semibold))
+                }
+            }
+        }
     }
 }
 
