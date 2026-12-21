@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 struct CasPoolConfig {
     static let base = URL(string: "https://caspool.13ss.top")!
@@ -77,6 +78,7 @@ struct CasFile {
 
 enum CasPoolError: LocalizedError {
     case http(Int, String)
+    case rateLimited(Int?)
     case notAuthorized
     case notInPool
     case badResponse(String)
@@ -95,6 +97,13 @@ enum CasPoolError: LocalizedError {
                 }
             }
             return "片池接口错误（HTTP \(code)），请稍后再试"
+        case .rateLimited(let retryAfter):
+            // 指南 §8.1：429 带 Retry-After，按它退避提示，不死循环重试
+            if let sec = retryAfter, sec > 0 {
+                if sec >= 120 { return "请求过于频繁，请约 \((sec + 59) / 60) 分钟后再试" }
+                return "请求过于频繁，请 \(sec) 秒后再试"
+            }
+            return "请求过于频繁，请稍后再试"
         case .notAuthorized: return "尚未授权片池，请先完成设备码授权"
         case .notInPool: return "片池暂无这部剧的资源"
         case .badResponse:
@@ -116,6 +125,31 @@ actor CasPool {
     }
 
     var isAuthorized: Bool { refreshToken != nil }
+
+    /// 弱设备绑定（指南 §8.2）：首次生成 UUID 存 Keychain，之后一直用同一个；
+    /// 退出登录不清它（同一安装同一标识），卸载重装生成新值属预期、重新授权即可。
+    private var deviceID: String {
+        if let saved = Keychain.get("caspool_device_id"), !saved.isEmpty { return saved }
+        let fresh = UUID().uuidString.lowercased()
+        Keychain.set(fresh, for: "caspool_device_id")
+        return fresh
+    }
+
+    private var deviceName: String {
+        let name = UIDevice.current.name
+        return String((name.isEmpty ? UIDevice.current.model : name).prefix(64))
+    }
+
+    /// 429 统一转 rateLimited（带 Retry-After 秒数），其余走 http。
+    private func httpError(_ resp: URLResponse, _ data: Data) -> CasPoolError {
+        let http = resp as? HTTPURLResponse
+        let code = http?.statusCode ?? 0
+        if code == 429 {
+            let retry = http?.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0) }
+            return .rateLimited(retry)
+        }
+        return .http(code, String(data: data, encoding: .utf8) ?? "")
+    }
 
     // 片池请求用 App 自有 UA：旧版借用的 Chrome/87 Windows UA 疑被宝塔 WAF
     // 新规则拦截（真机设备码 403，安卓版 OkHttp 默认 UA 正常）。403 且非 JSON
@@ -178,6 +212,8 @@ actor CasPool {
         req.httpBody = try JSONSerialization.data(withJSONObject: [
             "client_id": CasPoolConfig.clientID,
             "scope": CasPoolConfig.scopes,
+            "device_id": deviceID,
+            "device_name": deviceName,
         ])
         let (data, resp) = try await send(req, retry403: true)
         try check(resp, data)
@@ -204,6 +240,13 @@ actor CasPool {
         }
         let text = String(data: data, encoding: .utf8) ?? ""
         if text.contains("authorization_pending") { return false }
+        if code == 429 {
+            // 轮询遇限流：按 Retry-After 退避（上限 60 秒）后继续等，不判失败
+            let retry = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
+                .flatMap { Int($0) } ?? 5
+            try await Task.sleep(nanoseconds: UInt64(min(max(retry, 1), 60)) * 1_000_000_000)
+            return false
+        }
         throw CasPoolError.http(code, text)
     }
 
@@ -229,14 +272,16 @@ actor CasPool {
                 "grant_type": "refresh_token",
                 "refresh_token": refresh,
                 "client_id": CasPoolConfig.clientID,
+                "device_id": self.deviceID,
             ].map { "\($0.key)=\(self.formEscape($0.value))" }.joined(separator: "&")
             req.httpBody = Data(body.utf8)
             let (data, resp) = try await send(req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard code == 200 else {
-                // 刷新失败即清令牌，不重试旧 refresh
-                self.logout()
-                throw CasPoolError.http(code, String(data: data, encoding: .utf8) ?? "")
+                // 429 是限流不是令牌失效：不清令牌，按 Retry-After 提示退避；
+                // 其余刷新失败即清令牌，不重试旧 refresh（指南 §7.2/§8.1）
+                if code != 429 { self.logout() }
+                throw self.httpError(resp, data)
             }
             let token = try JSONDecoder().decode(TokenResponse.self, from: data)
             self.save(token)
@@ -412,7 +457,7 @@ actor CasPool {
         if (200..<300).contains(code), let cas = try? parseCas(body) {
             return cas
         }
-        throw CasPoolError.http(code, body)
+        throw httpError(resp, data)
     }
 
     private func extractCasPath(_ body: String) -> String? {
@@ -443,9 +488,9 @@ actor CasPool {
             let (data2, resp2) = try await send(req2, retry403: true)
             let body2 = String(data: data2, encoding: .utf8) ?? ""
             if let cas = try? parseCas(body2) { return cas }
-            throw CasPoolError.http((resp2 as? HTTPURLResponse)?.statusCode ?? 0, body2)
+            throw httpError(resp2, data2)
         }
-        throw CasPoolError.http(code, body)
+        throw httpError(resp, data)
     }
 
     func parseCas(_ text: String) throws -> CasFile {
@@ -591,7 +636,7 @@ actor CasPool {
     private func check(_ resp: URLResponse, _ data: Data) throws {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
-            throw CasPoolError.http(code, String(data: data, encoding: .utf8) ?? "")
+            throw httpError(resp, data)
         }
     }
 
