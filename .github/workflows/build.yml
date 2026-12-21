@@ -7,9 +7,19 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+
+      # KSPlayer 5.6.2 清单要 tools 6.2（Xcode 26），macos-15 只有 Xcode 16.4；
+      # 本地克隆降 tools 版本，FFmpegKit 9.0.2 同级目录供其清单引用。
+      - name: Fetch KSPlayer + FFmpegKit (tools downgrade)
+        run: |
+          cd ..
+          git clone --depth 1 --branch 5.6.2 https://github.com/kingslay/KSPlayer.git
+          git clone --depth 1 --branch 9.0.2 https://github.com/kingslay/FFmpegKit.git
+          sed -i '' 's/swift-tools-version:6.2/swift-tools-version:6.1/' KSPlayer/Package.swift
+          grep swift-tools-version KSPlayer/Package.swift FFmpegKit/Package.swift
 
       - name: Install XcodeGen
         run: brew install xcodegen

@@ -41,8 +41,6 @@ targets:
         CODE_SIGNING_REQUIRED: "NO"
 packages:
   KSPlayer:
-    url: https://github.com/kingslay/KSPlayer.git
-    exactVersion: 5.6.2
+    path: ../KSPlayer
   FFmpegKit:
-    url: https://github.com/kingslay/FFmpegKit.git
-    exactVersion: 9.0.2
+    path: ../FFmpegKit
