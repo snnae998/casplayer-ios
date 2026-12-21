@@ -2242,6 +2242,7 @@ struct SeriesDetailView: View {
             .resizable()
             .interpolation(.high)
             .frame(width: 64, height: 64)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
     }
 
