@@ -56,6 +56,8 @@ struct SeriesMeta {
     var year: String? = nil
     var genres: [String] = []
     var rating: String? = nil
+    var score: Double? = nil
+    var firstAirDate: String? = nil
     var runtime: Int? = nil
     var category: String? = nil
     var episodeCount: Int? = nil
@@ -286,6 +288,10 @@ actor CasPool {
             meta.genres = g.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         }
         meta.rating = str(seriesDict, ["rating", "vote_average", "score"])
+        meta.score = (seriesDict["vote_average"] as? Double)
+            ?? (seriesDict["score"] as? Double)
+            ?? meta.rating.flatMap(Double.init)
+        meta.firstAirDate = str(seriesDict, ["first_air_date", "release_date", "air_date"])
         meta.runtime = int(seriesDict, ["runtime", "episode_run_time", "duration"])
         meta.category = str(seriesDict, ["category_label", "category", "media_type"])
         meta.episodeCount = int(seriesDict, ["episodes_with_source", "episode_count", "total_episodes"])

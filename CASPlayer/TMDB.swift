@@ -31,6 +31,8 @@ enum TMDB {
         var genres: [String] = []
         var overview: String?
         var rating: String?
+        var score: Double?
+        var firstAirDate: String?
         var runtime: Int?
         var episodes: [String: EpisodeInfo] = [:]  // "season-episode"
     }
@@ -46,6 +48,8 @@ enum TMDB {
             result.genres = (tv["genres"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
             if let o = tv["overview"] as? String, !o.isEmpty { result.overview = o }
             result.runtime = (tv["episode_run_time"] as? [Int])?.first
+            if let v = tv["vote_average"] as? Double, v > 0 { result.score = v }
+            if let d = tv["first_air_date"] as? String, !d.isEmpty { result.firstAirDate = d }
             let ratings = ((tv["content_ratings"] as? [String: Any])?["results"] as? [[String: Any]]) ?? []
             let pick = ratings.first { ($0["iso_3166_1"] as? String) == "KR" }
                 ?? ratings.first { ($0["iso_3166_1"] as? String) == "US" }

@@ -144,9 +144,22 @@ struct AdaptiveRemoteImage: View {
     let url: URL?
     var aspect: CGFloat
     var placeholderIcon: String = "film"
+    /// fill=true：铺满容器（集卡片缩略图，参考图式），主体靠上居中裁切；
+    /// 默认 fit+模糊填充（海报卡，人脸完整不裁）。
+    var fill: Bool = false
 
     var body: some View {
         GeometryReader { geo in
+            if fill {
+                CachedAsyncImage(url: url) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.secondary.opacity(0.15)
+                        .overlay(Image(systemName: placeholderIcon).foregroundStyle(.secondary))
+                }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                .clipped()
+            } else {
             ZStack {
                 CachedAsyncImage(url: url) { image in
                     image.resizable().scaledToFill()
@@ -166,6 +179,7 @@ struct AdaptiveRemoteImage: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
+            }
         }
         .aspectRatio(aspect, contentMode: .fit)
     }

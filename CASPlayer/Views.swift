@@ -618,6 +618,9 @@ struct CatalogView: View {
 struct SeriesDetailView: View {
     let item: SeriesItem
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    /// 海报主色（RGB 0-1）：整页淡色渐变底，参考图式从背景延展到全页。
+    @State private var tintRGB: (Double, Double, Double)?
     @State private var meta = SeriesMeta()
     @State private var episodes: [EpisodeEntry] = []
     @State private var debugKeys = ""
@@ -1033,8 +1036,65 @@ struct SeriesDetailView: View {
                 .padding(.bottom, 90)
             }
         }
-        .background(Color(.systemBackground))
+        .background(pageGradient.ignoresSafeArea())
         .ignoresSafeArea(edges: .top)
+    }
+
+    /// 整页底色：海报主色淡化渐变（浅色粉/暖淡色、深色深色版），
+    /// 与背景图下沿渐变同色衔接，不再纯白/纯黑断层。
+    private var tintColor: Color {
+        guard let (r, g, b) = tintRGB else { return Color(.systemBackground) }
+        return Color(red: r, green: g, blue: b)
+    }
+
+    private func blended(_ c: Color, toward target: Color, _ f: Double) -> Color {
+        // 用 UIColor 做 RGB 混合（Color 无直接分量访问）
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        UIColor(c).getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        UIColor(target).getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        return Color(red: Double(r1 + (r2 - r1) * f),
+                     green: Double(g1 + (g2 - g1) * f),
+                     blue: Double(b1 + (b2 - b1) * f))
+    }
+
+    private var pageTopColor: Color {
+        colorScheme == .dark
+            ? blended(tintColor, toward: .black, 0.72)
+            : blended(tintColor, toward: .white, 0.80)
+    }
+
+    private var pageGradient: LinearGradient {
+        let bottom = colorScheme == .dark
+            ? blended(tintColor, toward: .black, 0.88)
+            : blended(tintColor, toward: .white, 0.94)
+        return LinearGradient(colors: [pageTopColor, bottom],
+                              startPoint: .top, endPoint: .bottom)
+    }
+
+    /// 从海报提取主色：缩到 24x24 后取饱和度加权平均，避免灰蒙蒙。
+    private func extractTint(from image: UIImage) {
+        guard tintRGB == nil, let cg = image.cgImage else { return }
+        let side = 24
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let ctx = CGContext(data: &pixels, width: side, height: side,
+                                  bitsPerComponent: 8, bytesPerRow: side * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var r = 0.0, g = 0.0, b = 0.0, w = 0.0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let pr = Double(pixels[i]) / 255, pg = Double(pixels[i + 1]) / 255
+            let pb = Double(pixels[i + 2]) / 255
+            let mx = max(pr, pg, pb), mn = min(pr, pg, pb)
+            let weight = 0.25 + (mx - mn) * 2  // 鲜艳像素权重高
+            r += pr * weight; g += pg * weight; b += pb * weight; w += weight
+        }
+        guard w > 0 else { return }
+        withAnimation(.easeInOut(duration: 0.5)) {
+            tintRGB = (r / w, g / w, b / w)
+        }
     }
 
     /// 背景清晰图的实际显示高度：按图片真实宽高比算，容器随内容收紧。
@@ -1044,9 +1104,11 @@ struct SeriesDetailView: View {
     private func backdropImageHeight(width: CGFloat) -> CGFloat {
         let img = backdropImage ?? posterImage
             ?? ImageDiskCache.memoryImage(meta.posterURL ?? item.posterURL)
-        guard let img, img.size.height > 0 else { return width * 0.62 }
+        guard let img, img.size.height > 0 else { return width * 0.80 }
         let aspect = img.size.width / img.size.height
-        return min(max(width / aspect, width * 0.44), width * 1.02)
+        // 参考图背景约半屏：横版图也撑到 0.80 倍宽（图下由主色渐变延展，
+        // 标题/评分压在渐变上），竖版海报封顶 1.08 倍宽完整显示不裁脸
+        return min(max(width / aspect, width * 0.80), width * 1.08)
     }
 
     /// 沉浸背景：清晰图铺满到顶，图下沿起渐变淡出到页面底色，
@@ -1067,9 +1129,9 @@ struct SeriesDetailView: View {
         let scrim = LinearGradient(stops: [
             .init(color: .clear, location: 0),
             .init(color: .clear, location: max(imageBottom - 0.30, 0)),
-            .init(color: Color(.systemBackground).opacity(0.55),
+            .init(color: pageTopColor.opacity(0.55),
                   location: min(imageBottom + 0.10, 1)),
-            .init(color: Color(.systemBackground), location: 1.0),
+            .init(color: pageTopColor, location: 1.0),
         ], startPoint: .top, endPoint: .bottom)
         return ZStack(alignment: .top) {
             CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
@@ -1159,6 +1221,7 @@ struct SeriesDetailView: View {
     /// 评分只认数字分（池子 vote_average），分级（TV-14 等）进元信息行；
     /// 没有真实数据的项一律省略，不编造。
     private var scoreText: String? {
+        if let v = meta.score, v > 0, v <= 10 { return String(format: "%.1f", v) }
         guard let r = meta.rating, let v = Double(r), v > 0, v <= 10 else { return nil }
         return String(format: "%.1f", v)
     }
@@ -1184,6 +1247,9 @@ struct SeriesDetailView: View {
                 Text(episodeLine(target))
                     .font(.subheadline).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                    .lineLimit(1).truncationMode(.tail)
+                    .minimumScaleFactor(0.85)
+                    .padding(.horizontal, 8)
             }
             if let score = scoreText {
                 HStack(spacing: 4) {
@@ -1195,7 +1261,7 @@ struct SeriesDetailView: View {
                 if let r = continueTarget?.runtime ?? meta.runtime {
                     Text("\(r)分钟")
                 }
-                if let air = continueTarget?.airDate {
+                if let air = continueTarget?.airDate ?? meta.firstAirDate {
                     Text(formatAirDate(air))
                 } else if let y = meta.year {
                     Text(y)
@@ -1208,6 +1274,9 @@ struct SeriesDetailView: View {
                 }
                 if let q = continueTarget.flatMap({ qualityText($0) }) {
                     Text(q)
+                }
+                if let spec = continueTarget.flatMap({ specText($0) }) {
+                    Text(spec)
                 }
                 if let size = continueTarget?.size, size > 0 {
                     Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
@@ -1244,6 +1313,21 @@ struct SeriesDetailView: View {
         let first = ep.label.split(separator: "·").first?
             .trimmingCharacters(in: .whitespaces) ?? ""
         return first.isEmpty || first.contains("GB") || first.contains("MB") ? nil : first
+    }
+
+    /// 规格（HDR/帧率等）只从集文件名/label 真实字符串里提取，没有就不显示不编。
+    private func specText(_ ep: EpisodeEntry) -> String? {
+        let hay = (ep.name + " " + ep.label).uppercased()
+        var parts: [String] = []
+        for token in ["HDR10+", "HDR10", "HDR", "DOLBY VISION", "DV"] {
+            if hay.contains(token) { parts.append(token == "DV" ? "Dolby Vision" : token); break }
+        }
+        if let range = hay.range(of: "[0-9]{2,3} ?FPS", options: .regularExpression) {
+            parts.append(String(hay[range]).replacingOccurrences(of: " ", with: ""))
+        }
+        let quality = qualityText(ep)?.uppercased() ?? ""
+        let joined = parts.filter { !quality.contains($0) }.joined(separator: " ")
+        return joined.isEmpty ? nil : joined
     }
 
     private var continueTarget: EpisodeEntry? {
@@ -1508,7 +1592,7 @@ struct SeriesDetailView: View {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .bottomLeading) {
                     AdaptiveRemoteImage(url: still, aspect: 16.0/9.0,
-                                        placeholderIcon: "play.rectangle")
+                                        placeholderIcon: "play.rectangle", fill: true)
                     .frame(width: 220)
                     if group.contains(where: { $0.id == playingId }) {
                         Image(systemName: "speaker.wave.2.fill")
@@ -1595,11 +1679,15 @@ struct SeriesDetailView: View {
             meta.year = item.year
             meta.episodeCount = item.episodeCount
         }
+        if let cached = ImageDiskCache.memoryImage(meta.posterURL ?? item.posterURL) {
+            extractTint(from: cached)
+        }
         // 海报预加载拿真实宽高比，背景容器按比例收紧不留模糊空区
         if let poster = meta.posterURL ?? item.posterURL {
             Task {
                 if let image = await ImageDiskCache.image(for: poster) {
                     withAnimation(.easeInOut(duration: 0.35)) { posterImage = image }
+                    extractTint(from: image)
                 }
             }
         }
@@ -1607,13 +1695,20 @@ struct SeriesDetailView: View {
         let tmdbTask = Task { await enrichFromTMDB(tmdbId: tmdbId) }
         do {
             let detail = try await CasPool.shared.seriesDetail(tmdbId: tmdbId)
-            let backdrop = meta.backdropURL
+            let kept = meta
             meta = detail.meta
-            if meta.backdropURL == nil { meta.backdropURL = backdrop }
+            if meta.backdropURL == nil { meta.backdropURL = kept.backdropURL }
+            if meta.genres.isEmpty { meta.genres = kept.genres }
+            if meta.overview == nil { meta.overview = kept.overview }
+            if meta.rating == nil { meta.rating = kept.rating }
+            if meta.score == nil { meta.score = kept.score }
+            if meta.firstAirDate == nil { meta.firstAirDate = kept.firstAirDate }
+            if meta.runtime == nil { meta.runtime = kept.runtime }
             if let poster = meta.posterURL, poster != item.posterURL {
                 Task {
                     if let image = await ImageDiskCache.image(for: poster) {
                         withAnimation(.easeInOut(duration: 0.35)) { posterImage = image }
+                    extractTint(from: image)
                     }
                 }
             }
@@ -1637,6 +1732,7 @@ struct SeriesDetailView: View {
         guard backdropImage == nil,
               let image = await ImageDiskCache.image(for: url) else { return }
         withAnimation(.easeInOut(duration: 0.45)) { backdropImage = image }
+        extractTint(from: image)
     }
 
     /// 填了 TMDB Key 才请求：补 backdrop（池子不给）与集剧照/集标题/集简介。
@@ -1648,6 +1744,8 @@ struct SeriesDetailView: View {
         if !extra.genres.isEmpty { meta.genres = extra.genres }
         if meta.overview == nil { meta.overview = extra.overview }
         if meta.rating == nil { meta.rating = extra.rating }
+        if meta.score == nil { meta.score = extra.score }
+        if meta.firstAirDate == nil { meta.firstAirDate = extra.firstAirDate }
         if meta.runtime == nil { meta.runtime = extra.runtime }
         if backdropEnabled, let backdrop = meta.backdropURL { await preloadBackdrop(backdrop) }
     }
@@ -1663,6 +1761,8 @@ struct SeriesDetailView: View {
                 if ep.stillURL == nil { ep.stillURL = info.stillURL }
                 if ep.episodeTitle == nil { ep.episodeTitle = info.title }
                 if ep.overview == nil { ep.overview = info.overview }
+                if ep.runtime == nil { ep.runtime = info.runtime }
+                if ep.airDate == nil { ep.airDate = info.airDate }
             }
             return ep
         }
@@ -2573,7 +2673,7 @@ struct SeasonEpisodeListView: View {
                 ZStack(alignment: .bottomLeading) {
                     AdaptiveRemoteImage(url: ep.stillURL ?? fallbackStillURL,
                                         aspect: 16.0/9.0,
-                                        placeholderIcon: "play.rectangle")
+                                        placeholderIcon: "play.rectangle", fill: true)
                     .frame(width: 150)
                     if isPlaying {
                         Image(systemName: "speaker.wave.2.fill")
