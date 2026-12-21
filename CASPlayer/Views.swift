@@ -14,20 +14,85 @@ final class AppState: ObservableObject {
     }
 }
 
+/// 滚动顶栏（照 SenPlayer）：页面上滚过标题后，顶部出现毛玻璃标题栏；
+/// 回到顶部自动消失。标记点放 ScrollView 内容首行测偏移。
+struct ScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+struct ScrollTopBar: ViewModifier {
+    let title: String
+    @State private var offset: CGFloat = 0
+    func body(content: Content) -> some View {
+        content
+            .coordinateSpace(name: "scrollTopBar")
+            .onPreferenceChange(ScrollOffsetKey.self) { offset = $0 }
+            .overlay(alignment: .top) {
+                if offset < -56 {
+                    VStack(spacing: 0) {
+                        Text(title)
+                            .font(.system(size: 15, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 10).padding(.bottom, 10)
+                        Divider()
+                    }
+                    .background(.ultraThinMaterial)
+                    .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: offset < -56)
+    }
+}
+
+extension View {
+    func scrollTopBar(_ title: String) -> some View { modifier(ScrollTopBar(title: title)) }
+    /// 放进 ScrollView 内容最前面测滚动偏移（高度 0 不占版面）。
+    var scrollOffsetMarker: some View {
+        background(GeometryReader { geo in
+            Color.clear.preference(key: ScrollOffsetKey.self,
+                                   value: geo.frame(in: .named("scrollTopBar")).minY)
+        })
+    }
+}
+
+/// SenPlayer 式设置偏好：外观/跳过片头片尾/倍速/定时关闭，全部真实生效。
+enum PlaybackPrefs {
+    static var appearance: String { UserDefaults.standard.string(forKey: "appearance_mode") ?? "system" }
+    static func appearanceLabel(_ v: String) -> String {
+        v == "light" ? "浅色" : (v == "dark" ? "深色" : "跟随系统")
+    }
+    static var skipIntro: Int { UserDefaults.standard.integer(forKey: "skip_intro_seconds") }
+    static var skipOutro: Int { UserDefaults.standard.integer(forKey: "skip_outro_seconds") }
+    static var defaultRate: Double {
+        let v = UserDefaults.standard.double(forKey: "default_rate"); return v > 0 ? v : 1.0
+    }
+    static var longPressRate: Double {
+        let v = UserDefaults.standard.double(forKey: "long_press_rate"); return v > 0 ? v : 2.0
+    }
+    static var sleepMinutes: Int { UserDefaults.standard.integer(forKey: "sleep_timer_minutes") }
+    static func rateLabel(_ v: Double) -> String {
+        v == 1 ? "1.0x" : String(format: "%.2gx", v)
+    }
+    static func secondsLabel(_ v: Int) -> String { v <= 0 ? "关闭" : "\(v) 秒" }
+    static func sleepLabel(_ v: Int) -> String { v <= 0 ? "关闭" : "\(v) 分钟" }
+}
+
 struct ContentView: View {
     @StateObject private var state = AppState()
+    @AppStorage("appearance_mode") private var appearanceMode = "system"
 
     var body: some View {
         TabView {
             NavigationView {
                 CatalogView(state: state)
             }
-            .tabItem { Label("首页", systemImage: "house.fill") }
+            .tabItem { Label("首页", systemImage: "house") }
 
             NavigationView {
                 FavoritesView()
             }
-            .tabItem { Label("收藏", systemImage: "heart.fill") }
+            .tabItem { Label("收藏", systemImage: "heart") }
 
             NavigationView {
                 SearchView(state: state)
@@ -37,9 +102,12 @@ struct ContentView: View {
             NavigationView {
                 SettingsView(state: state)
             }
-            .tabItem { Label("设置", systemImage: "gearshape.fill") }
+            .tabItem { Label("设置", systemImage: "gearshape") }
         }
         .navigationViewStyle(.stack)
+        .tint(.primary)
+        .preferredColorScheme(appearanceMode == "light" ? .light
+                              : (appearanceMode == "dark" ? .dark : nil))
         .task { await state.refresh() }
     }
 }
@@ -82,25 +150,25 @@ struct PosterCard: View {
     let item: SeriesItem
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             ZStack(alignment: .topTrailing) {
                 AdaptiveRemoteImage(url: item.posterURL, aspect: 2.0/3.0)
                 if let count = item.episodeCount {
                     Text("\(count)")
-                        .font(.caption.bold())
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(Color.blue, in: Capsule())
-                        .padding(6)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .padding(5)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
             Text(item.title)
-                .font(.subheadline.weight(.medium))
+                .font(.system(size: 13))
                 .lineLimit(2)
                 .foregroundStyle(.primary)
             Text(item.year ?? item.subtitle)
-                .font(.caption)
+                .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
@@ -109,21 +177,22 @@ struct PosterCard: View {
 
 struct FavoritesView: View {
     @State private var items: [SeriesItem] = []
-    private let columns = [GridItem(.adaptive(minimum: 108), spacing: 14)]
+    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
 
     var body: some View {
         ScrollView {
+            Color.clear.frame(height: 0).scrollOffsetMarker
             if items.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "heart")
-                        .font(.system(size: 44)).foregroundStyle(.secondary)
-                    Text("还没有收藏").foregroundStyle(.secondary)
+                        .font(.system(size: 36, weight: .light)).foregroundStyle(.secondary)
+                    Text("还没有收藏").font(.system(size: 14)).foregroundStyle(.secondary)
                     Text("在剧集详情页点右上角爱心即可收藏")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .padding(.top, 80)
             } else {
-                LazyVGrid(columns: columns, spacing: 18) {
+                LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(items) { item in
                         NavigationLink(destination: SeriesDetailView(item: item)) {
                         PosterCard(item: item)
@@ -134,6 +203,8 @@ struct FavoritesView: View {
                 .padding()
             }
         }
+        .scrollTopBar("收藏")
+        .background(Color(uiColor: .systemBackground))
         .navigationTitle("收藏")
         .onAppear { items = FavoritesStore.all() }
     }
@@ -152,10 +223,11 @@ struct SearchView: View {
     @State private var debounceTask: Task<Void, Never>?
     @State private var searchGeneration = 0
 
-    private let columns = [GridItem(.adaptive(minimum: 108), spacing: 14)]
+    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
 
     var body: some View {
         ScrollView {
+            Color.clear.frame(height: 0).scrollOffsetMarker
             VStack(alignment: .leading, spacing: 16) {
                 if !state.authorized {
                     LoginPromptCard(state: state)
@@ -167,7 +239,7 @@ struct SearchView: View {
                 if keyword.isEmpty {
                     if !recent.isEmpty {
                         HStack {
-                            Text("最近搜索").font(.headline)
+                            Text("最近搜索").font(.system(size: 15, weight: .medium))
                             Spacer()
                             Button("清除") {
                                 recent = []
@@ -180,7 +252,7 @@ struct SearchView: View {
                             scheduleSearch()
                         }
                     }
-                    Text("推荐观看").font(.title3.bold())
+                    Text("推荐观看").font(.system(size: 15, weight: .medium))
                     grid(recommended)
                 } else if loading {
                     HStack { Spacer(); ProgressView(); Spacer() }
@@ -193,6 +265,8 @@ struct SearchView: View {
             }
             .padding()
         }
+        .scrollTopBar("搜索")
+        .background(Color(uiColor: .systemBackground))
         .navigationTitle("搜索")
         .task(id: state.authorized) {
             if state.authorized && recommended.isEmpty {
@@ -224,12 +298,13 @@ struct SearchView: View {
                 }
             }
         }
-        .padding(12)
-        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        .font(.system(size: 14))
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func grid(_ items: [SeriesItem]) -> some View {
-        LazyVGrid(columns: columns, spacing: 18) {
+        LazyVGrid(columns: columns, spacing: 16) {
             ForEach(items) { item in
                 NavigationLink(destination: SeriesDetailView(item: item)) { PosterCard(item: item) }
                     .buttonStyle(.plain)
@@ -295,9 +370,9 @@ struct FlowChips: View {
             HStack(spacing: 8) {
                 ForEach(items, id: \.self) { word in
                     Button(word) { onTap(word) }
-                        .font(.subheadline)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                        .font(.system(size: 13))
+                        .padding(.horizontal, 11).padding(.vertical, 5)
+                        .background(Color.secondary.opacity(0.08), in: Capsule())
                         .foregroundStyle(.primary)
                 }
             }
@@ -313,22 +388,24 @@ struct LoginPromptCard: View {
     var body: some View {
         Button { showAuth = true } label: {
             HStack(spacing: 14) {
-                Image(systemName: "play.tv.fill")
-                    .font(.title)
-                    .foregroundStyle(.white)
-                    .frame(width: 52, height: 52)
-                    .background(Color.blue, in: RoundedRectangle(cornerRadius: 14))
+                Image(systemName: "play.tv")
+                    .font(.system(size: 20, weight: .light))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("登录片池").font(.headline).foregroundStyle(.primary)
+                    Text("登录片池").font(.system(size: 15, weight: .medium)).foregroundStyle(.primary)
                     Text("授权后浏览海报墙、搜索剧集，取用免配额")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
                 }
                 Spacer()
                 Image(systemName: "chevron.right").foregroundStyle(.secondary)
             }
-            .padding(16)
-            .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+            .padding(14)
+            .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .stroke(Color(uiColor: .separator).opacity(0.5), lineWidth: 0.5))
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $showAuth) {
@@ -432,10 +509,11 @@ struct CatalogView: View {
     @State private var lastPageSignature: String?
     @State private var noFreshPages = 0
 
-    private let columns = [GridItem(.adaptive(minimum: 108), spacing: 14)]
+    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
 
     var body: some View {
         ScrollView {
+            Color.clear.frame(height: 0).scrollOffsetMarker
             if !state.authorized {
                 LoginPromptCard(state: state)
                     .padding([.horizontal, .top])
@@ -452,19 +530,19 @@ struct CatalogView: View {
                 }
                 .padding()
             }
-            LazyVGrid(columns: columns, spacing: 18) {
+            LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(items) { item in
                     NavigationLink(destination: SeriesDetailView(item: item)) {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 5) {
                             AdaptiveRemoteImage(url: item.posterURL, aspect: 2.0/3.0)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
                             Text(item.title)
-                                .font(.subheadline.weight(.medium))
+                                .font(.system(size: 13))
                                 .lineLimit(2)
                                 .foregroundStyle(.primary)
                             if !item.subtitle.isEmpty {
                                 Text(item.subtitle)
-                                    .font(.caption)
+                                    .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
@@ -501,6 +579,8 @@ struct CatalogView: View {
                     .padding(.bottom)
             }
         }
+        .scrollTopBar("首页")
+        .background(Color(uiColor: .systemBackground))
         .navigationTitle("首页")
         .refreshable {
             items = []
@@ -676,6 +756,9 @@ struct SeriesDetailView: View {
     /// 浮层按键（上一集/下一集/选集/关闭）随控制栏显隐：播放几秒自动全隐，点画面唤出/收起。
     @State private var playerControlsVisible = true
     @State private var hideControlsTask: Task<Void, Never>?
+    /// 跳过片尾只触发一次/集；定时关闭任务（开播起算，自动下一集不重置）。
+    @State private var outroTriggeredId: Int?
+    @State private var sleepTask: Task<Void, Never>?
 
     private func showPlayerControls() {
         withAnimation(.easeInOut(duration: 0.25)) { playerControlsVisible = true }
@@ -716,6 +799,8 @@ struct SeriesDetailView: View {
                     _ = await Cloud189.shared.runCleanupOnce()
                 }
             }
+            sleepTask?.cancel(); sleepTask = nil
+            outroTriggeredId = nil
             playURL = nil
             playerNotice = nil
             showEpisodeList = false
@@ -732,6 +817,14 @@ struct SeriesDetailView: View {
                                    if let playingId {
                                        ProgressStore.save(seriesKey: seriesKey, entryId: playingId,
                                                           current: current, total: total)
+                                   }
+                                   // 跳过片尾：剩设定秒数自动下一集/退出，只触发一次
+                                   let outro = PlaybackPrefs.skipOutro
+                                   if outro > 0, total > 60, current > 30,
+                                      total - current <= Double(outro),
+                                      outroTriggeredId != playingId {
+                                       outroTriggeredId = playingId
+                                       playNextIfEnabled()
                                    }
                                },
                                onEnded: { playNextIfEnabled() },
@@ -778,7 +871,18 @@ struct SeriesDetailView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .onAppear { Orientation.landscape(); showPlayerControls() }
+            .onAppear {
+                Orientation.landscape(); showPlayerControls()
+                // 定时关闭：开播起算，到点退出播放器
+                let minutes = PlaybackPrefs.sleepMinutes
+                if minutes > 0, sleepTask == nil {
+                    sleepTask = Task {
+                        try? await Task.sleep(nanoseconds: UInt64(minutes) * 60_000_000_000)
+                        guard !Task.isCancelled else { return }
+                        closePlayer()
+                    }
+                }
+            }
             .onChange(of: playURL) { _ in showPlayerControls() }
         }
         .navigationTitle(item.title)
@@ -1865,6 +1969,10 @@ struct SeriesDetailView: View {
             // 播完/切集/退出都不立即删，超过保留时长没播才过期清理。
             let record = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)
             startTime = resumeAt ?? ((record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0)
+            // 跳过片头：起播位置在片头内则直接从片头后开始（续播已过片头不动）
+            let intro = PlaybackPrefs.skipIntro
+            if intro > 0, startTime < Double(intro) { startTime = Double(intro) }
+            outroTriggeredId = nil
             playURL = restored.url
             playingEntry = ep
             playingFile = restored
@@ -2030,15 +2138,24 @@ struct SettingsView: View {
     @AppStorage("temp_retention_minutes") private var retentionMinutes = 1440
     @AppStorage("recycle_interval_minutes") private var recycleIntervalMinutes = 0
     @AppStorage("backdrop_source") private var backdropSource = "poster"
+    @AppStorage("appearance_mode") private var appearanceMode = "system"
+    @AppStorage("skip_intro_seconds") private var skipIntro = 0
+    @AppStorage("skip_outro_seconds") private var skipOutro = 0
+    @AppStorage("default_rate") private var defaultRate = 1.0
+    @AppStorage("long_press_rate") private var longPressRate = 2.0
+    @AppStorage("sleep_timer_minutes") private var sleepMinutes = 0
+    @State private var cacheSize: Int64 = 0
+    @State private var confirmClearCache = false
     @State private var sweepStatus = ""
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            Color.clear.frame(height: 0).scrollOffsetMarker
+            VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("设置").font(.system(size: 32, weight: .bold))
+                    Text("设置").font(.system(size: 28, weight: .semibold))
                     Text("CAS Player · 播放设置与管理")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
                 }
                 poolCard
 
@@ -2097,10 +2214,70 @@ struct SettingsView: View {
                     }
                 }
 
-                section("播放设置") {
+                section("播放设置", footer: "长按画面临时倍速，松开恢复默认倍速") {
                     toggleRow("forward.end.fill", Color(red:0.05,green:0.65,blue:0.55), "自动播放下一集", $autoNext)
                     divider
                     toggleRow("captions.bubble.fill", Color(red:0.05,green:0.65,blue:0.55), "字幕默认开启", $subtitleDefault)
+                    divider
+                    NavigationLink {
+                        SkipEditView(skipIntro: $skipIntro, skipOutro: $skipOutro)
+                    } label: {
+                        navRow("forward.fill", Color(red:0.05,green:0.65,blue:0.55), "跳过片头片尾",
+                               "片头\(PlaybackPrefs.secondsLabel(skipIntro)) · 片尾\(PlaybackPrefs.secondsLabel(skipOutro))")
+                    }
+                    .buttonStyle(.plain)
+                    divider
+                    NavigationLink {
+                        RateEditView(defaultRate: $defaultRate, longPressRate: $longPressRate)
+                    } label: {
+                        navRow("gauge.with.dots.needle.67percent", Color(red:0.05,green:0.65,blue:0.55), "播放倍速",
+                               "默认\(PlaybackPrefs.rateLabel(defaultRate)) · 长按\(PlaybackPrefs.rateLabel(longPressRate))")
+                    }
+                    .buttonStyle(.plain)
+                    divider
+                    NavigationLink {
+                        SleepTimerEditView(sleepMinutes: $sleepMinutes)
+                    } label: {
+                        navRow("moon.fill", Color(red:0.35,green:0.42,blue:0.52), "定时关闭",
+                               PlaybackPrefs.sleepLabel(sleepMinutes))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                section("外观") {
+                    NavigationLink {
+                        AppearanceEditView(appearanceMode: $appearanceMode)
+                    } label: {
+                        navRow("circle.lefthalf.filled", Color(red:0.35,green:0.42,blue:0.52),
+                               "外观主题", PlaybackPrefs.appearanceLabel(appearanceMode))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                section("缓存", footer: "海报、背景图与剧照缓存，清除后下次打开重新加载") {
+                    infoRow("internaldrive", Color(red:0.35,green:0.42,blue:0.52), "图片缓存",
+                            ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file))
+                    divider
+                    Button(role: .destructive) { confirmClearCache = true } label: {
+                        HStack(spacing: 12) {
+                            icon("trash", .red)
+                            Text("清除图片缓存").font(.system(size: 15)).foregroundColor(.red)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 11)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .confirmationDialog("清除图片缓存？", isPresented: $confirmClearCache,
+                                        titleVisibility: .visible) {
+                        Button("清除", role: .destructive) {
+                            ImageDiskCache.clearAll()
+                            cacheSize = ImageDiskCache.diskSize()
+                        }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("只清海报/背景图缓存，不影响账号、收藏与播放记录。")
+                    }
                 }
 
                 section("关于") {
@@ -2113,7 +2290,8 @@ struct SettingsView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .scrollTopBar("设置")
+        .background(Color(uiColor: .systemBackground))
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
@@ -2133,6 +2311,7 @@ struct SettingsView: View {
     }
 
     private func reload() async {
+        cacheSize = ImageDiskCache.diskSize()
         cloudUser = Keychain.get("cloud189_user") ?? ""
         hasTMDBKey = TMDB.apiKey != nil
         restoreFolder = Cloud189.restoreFolderName
@@ -2146,17 +2325,17 @@ struct SettingsView: View {
             PoolAccountView(state: state)
         } label: {
             HStack(spacing: 14) {
-                Image(systemName: "person.fill")
-                    .font(.system(size: 30))
-                    .foregroundStyle(Color(red: 0.15, green: 0.45, blue: 0.95))
-                    .frame(width: 60, height: 60)
-                    .background(Color.blue.opacity(0.13), in: Circle())
+                Image(systemName: "person")
+                    .font(.system(size: 22, weight: .light))
+                    .foregroundStyle(.primary)
+                    .frame(width: 48, height: 48)
+                    .background(Color.secondary.opacity(0.08), in: Circle())
                 VStack(alignment: .leading, spacing: 4) {
                     Text("片池账号")
-                        .font(.headline)
+                        .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(.primary)
                     Text(poolSubtitle)
-                        .font(.subheadline)
+                        .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     HStack(spacing: 4) {
@@ -2178,9 +2357,10 @@ struct SettingsView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             }
-            .padding(16)
-            .background(Color(uiColor: .secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 16))
+            .padding(14)
+            .background(Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .stroke(Color(uiColor: .separator).opacity(0.5), lineWidth: 0.5))
         }
         .buttonStyle(.plain)
     }
@@ -2197,17 +2377,18 @@ struct SettingsView: View {
 
     private func section<Content: View>(_ title: String, footer: String? = nil,
                                         @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             Text(title)
-                .font(.subheadline)
+                .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 4)
             VStack(spacing: 0) { content() }
-                .background(Color(uiColor: .secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 16))
+                .background(Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12)
+                    .stroke(Color(uiColor: .separator).opacity(0.5), lineWidth: 0.5))
             if let footer {
                 Text(footer)
-                    .font(.footnote)
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 4)
             }
@@ -2215,7 +2396,7 @@ struct SettingsView: View {
     }
 
     private var divider: some View {
-        Divider().padding(.leading, 60)
+        Divider().padding(.leading, 56)
     }
 
     private var chevron: some View {
@@ -2227,10 +2408,10 @@ struct SettingsView: View {
     /// 彩色浅底圆图标（严格按目标图配色）。
     private func icon(_ name: String, _ color: Color) -> some View {
         Image(systemName: name)
-            .font(.system(size: 14, weight: .semibold))
+            .font(.system(size: 12, weight: .regular))
             .foregroundStyle(color)
-            .frame(width: 32, height: 32)
-            .background(color.opacity(0.13), in: Circle())
+            .frame(width: 28, height: 28)
+            .background(color.opacity(0.10), in: Circle())
     }
 
     private func navRow(_ iconName: String, _ color: Color, _ title: String, _ value: String,
@@ -2238,13 +2419,14 @@ struct SettingsView: View {
         HStack(spacing: 12) {
             icon(iconName, color)
             Text(title)
+                .font(.system(size: 15))
                 .foregroundColor(Color(uiColor: .label))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(1)
             Spacer(minLength: 8)
             if capsuleValue {
-                Text(value).font(.subheadline)
+                Text(value).font(.system(size: 14))
                     .foregroundColor(Color(uiColor: .label))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -2252,6 +2434,7 @@ struct SettingsView: View {
                     .background(Color.secondary.opacity(0.12), in: Capsule())
             } else {
                 Text(value)
+                    .font(.system(size: 14))
                     .foregroundColor(Color(uiColor: .secondaryLabel))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -2259,19 +2442,19 @@ struct SettingsView: View {
             chevron
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
         .contentShape(Rectangle())
     }
 
     private func infoRow(_ iconName: String, _ color: Color, _ title: String, _ value: String) -> some View {
         HStack(spacing: 12) {
             icon(iconName, color)
-            Text(title)
+            Text(title).font(.system(size: 15))
             Spacer()
-            Text(value).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 14)).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
     }
 
     private func toggleRow(_ iconName: String, _ color: Color, _ title: String,
@@ -2279,12 +2462,12 @@ struct SettingsView: View {
         Toggle(isOn: binding) {
             HStack(spacing: 12) {
                 icon(iconName, color)
-                Text(title)
+                Text(title).font(.system(size: 15))
             }
         }
         .tint(.green)
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
     }
 }
 
@@ -2673,6 +2856,140 @@ struct TMDBKeyEditView: View {
 
 /// 整季列表页（详情「更多」进入）：一集一行，左剧照，右集名/简介/时长日期；
 /// 当前/上次集高亮并自动滚动到该集，点集退回详情播放。
+/// 外观主题二级页：跟随系统 / 浅色 / 深色。
+struct AppearanceEditView: View {
+    @Binding var appearanceMode: String
+    var body: some View {
+        Form {
+            Section {
+                ForEach([("system", "跟随系统"), ("light", "浅色"), ("dark", "深色")], id: \.0) { value, label in
+                    Button { appearanceMode = value } label: {
+                        HStack {
+                            Text(label).foregroundColor(Color(uiColor: .label))
+                            Spacer()
+                            if appearanceMode == value {
+                                Image(systemName: "checkmark").foregroundColor(.blue)
+                                    .font(.body.weight(.semibold))
+                            }
+                        }
+                    }
+                }
+            } footer: {
+                Text("立即生效，详情页与播放器不受影响。")
+            }
+        }
+        .navigationTitle("外观主题")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 跳过片头片尾二级页：秒数选择，0=关闭。
+struct SkipEditView: View {
+    @Binding var skipIntro: Int
+    @Binding var skipOutro: Int
+    private let options = [0, 30, 60, 90, 120, 180]
+    var body: some View {
+        Form {
+            Section {
+                ForEach(options, id: \.self) { v in
+                    pickRow(PlaybackPrefs.secondsLabel(v), selected: skipIntro == v) { skipIntro = v }
+                }
+            } header: { Text("跳过片头") } footer: {
+                Text("起播位置在片头内时直接从片头后开始；续播已过片头不动。")
+            }
+            Section {
+                ForEach(options, id: \.self) { v in
+                    pickRow(PlaybackPrefs.secondsLabel(v), selected: skipOutro == v) { skipOutro = v }
+                }
+            } header: { Text("跳过片尾") } footer: {
+                Text("剩设定秒数自动播放下一集（或退出），每集只触发一次。")
+            }
+        }
+        .navigationTitle("跳过片头片尾")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+    private func pickRow(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(label).foregroundColor(Color(uiColor: .label))
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").foregroundColor(.blue)
+                        .font(.body.weight(.semibold))
+                }
+            }
+        }
+    }
+}
+
+/// 播放倍速二级页：默认倍速 + 长按倍速。
+struct RateEditView: View {
+    @Binding var defaultRate: Double
+    @Binding var longPressRate: Double
+    private let options: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
+    var body: some View {
+        Form {
+            Section {
+                ForEach(options, id: \.self) { v in
+                    pickRow(PlaybackPrefs.rateLabel(v), selected: defaultRate == v) { defaultRate = v }
+                }
+            } header: { Text("默认倍速") } footer: {
+                Text("每次起播的播放速度。")
+            }
+            Section {
+                ForEach(options, id: \.self) { v in
+                    pickRow(PlaybackPrefs.rateLabel(v), selected: longPressRate == v) { longPressRate = v }
+                }
+            } header: { Text("长按倍速") } footer: {
+                Text("播放时按住画面临时加速，松开恢复默认倍速。")
+            }
+        }
+        .navigationTitle("播放倍速")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+    private func pickRow(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(label).foregroundColor(Color(uiColor: .label))
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").foregroundColor(.blue)
+                        .font(.body.weight(.semibold))
+                }
+            }
+        }
+    }
+}
+
+/// 定时关闭二级页：开播起算，到点退出播放器。
+struct SleepTimerEditView: View {
+    @Binding var sleepMinutes: Int
+    private let options = [0, 15, 30, 45, 60, 90, 120]
+    var body: some View {
+        Form {
+            Section {
+                ForEach(options, id: \.self) { v in
+                    Button { sleepMinutes = v } label: {
+                        HStack {
+                            Text(PlaybackPrefs.sleepLabel(v))
+                                .foregroundColor(Color(uiColor: .label))
+                            Spacer()
+                            if sleepMinutes == v {
+                                Image(systemName: "checkmark").foregroundColor(.blue)
+                                    .font(.body.weight(.semibold))
+                            }
+                        }
+                    }
+                }
+            } footer: {
+                Text("从打开播放器起算（自动下一集不重新计时），到点自动退出播放器。")
+            }
+        }
+        .navigationTitle("定时关闭")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct SeasonEpisodeListView: View {
     let season: Int
     let groups: [[EpisodeEntry]]

@@ -67,6 +67,13 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         playerView.onEnded = { [weak self] in self?.onEnded?() }
         playerView.onError = { [weak self] in self?.onError?() }
 
+        // 长按倍速（设置页）：按住切长按倍速，松开回默认倍速；与自身手势并行
+        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.45
+        longPress.cancelsTouchesInView = false
+        longPress.delegate = self
+        view.addGestureRecognizer(longPress)
+
         // 与 KSPlayer 自身点按切换控制栏并行监听，不拦截其手势/控件
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
         tap.cancelsTouchesInView = false
@@ -77,6 +84,17 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     @objc private func handleTap() { onTap?() }
+
+    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            playerView.setRate(Float(PlaybackPrefs.longPressRate))
+        case .ended, .cancelled, .failed:
+            playerView.setRate(Float(PlaybackPrefs.defaultRate))
+        default:
+            break
+        }
+    }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
@@ -101,6 +119,8 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         options.autoSelectEmbedSubtitle =
             UserDefaults.standard.object(forKey: "subtitle_default") as? Bool ?? true
         options.startPlayTime = startTime
+        // 默认倍速（设置页，默认 1.0x）
+        options.startPlayRate = Float(PlaybackPrefs.defaultRate)
         // dynamicRange 不写死，默认按片源自动（SDR/HDR10/HLG/杜比视界透传系统显示）
 
         playerView.set(resource: KSPlayerResource(url: url, options: options, name: title))
@@ -120,12 +140,18 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
 
 /// 把 KSPlayer 时间回调透传出来记播放进度（每 5 秒节流一次）。
 final class ProgressPlayerView: IOSVideoPlayerView {
+    private weak var currentLayer: KSPlayerLayer?
+    /// 长按倍速切换：直接改底层播放器速率。
+    func setRate(_ rate: Float) {
+        currentLayer?.player?.playbackRate = rate
+    }
     var onProgress: ((TimeInterval, TimeInterval) -> Void)?
     var onEnded: (() -> Void)?
     var onError: (() -> Void)?
 
     override func player(layer: KSPlayerLayer, state: KSPlayerState) {
         super.player(layer: layer, state: state)
+        currentLayer = layer
         if state == .playedToTheEnd { onEnded?() }
         // 直链若失效（seek 重连/CDN 拒 Range）会进 error，上层自动重新还原取链
         if state == .error { onError?() }

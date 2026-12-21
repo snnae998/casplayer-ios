@@ -72,6 +72,26 @@ enum ImageDiskCache {
         memory.setObject(img, forKey: key as NSString, cost: cost)
     }
 
+    /// 磁盘缓存大小（设置页缓存管理显示）。
+    static func diskSize() -> Int64 {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        return files.reduce(Int64(0)) { sum, f in
+            sum + Int64((try? f.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+    }
+
+    /// 清除全部图片缓存（内存+磁盘+URLCache），下次打开重新拉海报。
+    static func clearAll() {
+        memory.removeAllObjects()
+        let fm = FileManager.default
+        if let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            for f in files { try? fm.removeItem(at: f) }
+        }
+        URLCache.shared.removeAllCachedResponses()
+    }
+
     /// 启动时后台清理：删 30 天未用，超 300MB 按最久未用淘汰到 240MB。
     static func prune() {
         Task.detached(priority: .background) {
