@@ -2167,7 +2167,7 @@ struct SettingsView: View {
                     NavigationLink {
                         RestoreFolderEditView(restoreFolder: $restoreFolder)
                     } label: {
-                        navRow("folder.fill", Color(red:0.35,green:0.42,blue:0.52), "还原文件夹", restoreFolder, capsuleValue: true)
+                        navRow("folder.fill", .yellow, "还原文件夹", restoreFolder, capsuleValue: true)
                     }
                     .buttonStyle(.plain)
                     divider
@@ -2194,7 +2194,7 @@ struct SettingsView: View {
                     NavigationLink {
                         BackdropSourceEditView(backdropSource: $backdropSource)
                     } label: {
-                        navRow("photo.fill", .red, "详情页背景来源",
+                        navRow("photo.fill", .pink, "详情页背景来源",
                                backdropSource == "tmdb" ? "TMDB横版背景图" : "片池海报")
                     }
                     .buttonStyle(.plain)
@@ -2209,15 +2209,15 @@ struct SettingsView: View {
                     }
                 }
 
-                section("播放设置", footer: "长按画面临时倍速，松开恢复默认倍速") {
-                    toggleRow("forward.end.fill", Color(red:0.05,green:0.65,blue:0.55), "自动播放下一集", $autoNext)
+                section("播放器", footer: "长按画面临时倍速，松开恢复默认倍速") {
+                    toggleRow("forward.end.fill", .green, "自动播放下一集", $autoNext)
                     divider
-                    toggleRow("captions.bubble.fill", Color(red:0.05,green:0.65,blue:0.55), "字幕默认开启", $subtitleDefault)
+                    toggleRow("captions.bubble.fill", .orange, "字幕默认开启", $subtitleDefault)
                     divider
                     NavigationLink {
                         SkipEditView(skipIntro: $skipIntro, skipOutro: $skipOutro)
                     } label: {
-                        navRow("forward.fill", Color(red:0.05,green:0.65,blue:0.55), "跳过片头片尾",
+                        navRow("play.fill", .red, "跳过片头片尾",
                                "片头\(PlaybackPrefs.secondsLabel(skipIntro)) · 片尾\(PlaybackPrefs.secondsLabel(skipOutro))")
                     }
                     .buttonStyle(.plain)
@@ -2225,7 +2225,7 @@ struct SettingsView: View {
                     NavigationLink {
                         RateEditView(defaultRate: $defaultRate, longPressRate: $longPressRate)
                     } label: {
-                        navRow("gauge.with.dots.needle.67percent", Color(red:0.05,green:0.65,blue:0.55), "播放倍速",
+                        navRow("gauge.with.dots.needle.67percent", .blue, "播放倍速",
                                "默认\(PlaybackPrefs.rateLabel(defaultRate)) · 长按\(PlaybackPrefs.rateLabel(longPressRate))")
                     }
                     .buttonStyle(.plain)
@@ -2233,7 +2233,7 @@ struct SettingsView: View {
                     NavigationLink {
                         SleepTimerEditView(sleepMinutes: $sleepMinutes)
                     } label: {
-                        navRow("moon.fill", Color(red:0.35,green:0.42,blue:0.52), "定时关闭",
+                        navRow("moon.fill", .indigo, "定时关闭",
                                PlaybackPrefs.sleepLabel(sleepMinutes))
                     }
                     .buttonStyle(.plain)
@@ -2243,14 +2243,14 @@ struct SettingsView: View {
                     NavigationLink {
                         AppearanceEditView(appearanceMode: $appearanceMode)
                     } label: {
-                        navRow("circle.lefthalf.filled", Color(red:0.35,green:0.42,blue:0.52),
+                        navRow("paintpalette.fill", .pink,
                                "外观主题", PlaybackPrefs.appearanceLabel(appearanceMode))
                     }
                     .buttonStyle(.plain)
                 }
 
                 section("缓存", footer: "海报、背景图与剧照缓存，清除后下次打开重新加载") {
-                    infoRow("internaldrive", Color(red:0.35,green:0.42,blue:0.52), "图片缓存",
+                    infoRow("internaldrive.fill", .orange, "图片缓存",
                             ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file))
                     divider
                     Button(role: .destructive) { confirmClearCache = true } label: {
@@ -2276,10 +2276,10 @@ struct SettingsView: View {
                 }
 
                 section("关于") {
-                    infoRow("info.circle.fill", Color(red:0.35,green:0.42,blue:0.52), "版本",
+                    infoRow("info.circle.fill", .blue, "版本",
                             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
                     divider
-                    infoRow("play.rectangle.fill", .blue, "播放内核", "KSPlayer")
+                    infoRow("play.rectangle.fill", .green, "播放内核", "KSPlayer")
                 }
             }
             .padding(.horizontal, 16)
