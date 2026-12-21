@@ -180,7 +180,9 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
     func selectAudioTrack(_ index: Int) {
         guard let tracks = playerView.playerLayer?.player.tracks(mediaType: .audio),
               tracks.indices.contains(index) else { return }
-        playerView.playerLayer?.player.select(track: tracks[index])
+        // select(track: some MediaPlayerTrack) 接不了存在类型数组元素，
+        // 直接切 isEnabled（与 select 内部一致：目标开、其余关）
+        for (i, track) in tracks.enumerated() { track.isEnabled = i == index }
     }
     func subtitleList() -> [(name: String, selected: Bool)] {
         playerView.srtControl.subtitleInfos.map { ($0.name, $0.isEnabled) }
