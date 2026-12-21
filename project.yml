@@ -12,12 +12,9 @@ targets:
     dependencies:
       - package: KSPlayer
         product: KSPlayer
-      # mpv 懒加载：只嵌入不链接，主程序启动不加载 mpv 库链（iOS 15 防闪退），
-      # iOS 16+ 选 mpv 时 dlopen。传递依赖框架由 CI 打包步补齐校验。
-      - package: FFmpegKit
-        product: libmpv
-        embed: true
-        link: false
+      # mpv 懒加载：不声明 libmpv 依赖，主程序不链接、启动不加载 mpv 库链
+      # （iOS 15 防闪退）；框架由 CI 打包步从 FFmpegKit xcframework 拷入
+      # app/Frameworks，iOS 16+ 选 mpv 时 dlopen。
     info:
       path: CASPlayer/Info.plist
       properties:
@@ -44,5 +41,3 @@ targets:
 packages:
   KSPlayer:
     path: ../KSPlayer
-  FFmpegKit:
-    path: ../FFmpegKit

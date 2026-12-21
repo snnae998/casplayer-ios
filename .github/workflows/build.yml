@@ -51,11 +51,11 @@ jobs:
           if otool -L "$APP/CASPlayer" | grep -E "libmpv|libplacebo|libdovi"; then
             echo "ERROR: main binary still links mpv chain"; exit 1
           fi
-          # embed-only 的传递依赖框架可能没被 Xcode 嵌入，从 SPM artifacts 补齐
+          # mpv 库链框架手动拷入（不链接、dlopen 懒加载）
           mkdir -p "$APP/Frameworks"
           for fw in libmpv libdovi libplacebo libdav1d libcrypto libssl libopus; do
             if [ ! -d "$APP/Frameworks/$fw.framework" ]; then
-              SRC=$(find build/SourcePackages -type d -path "*ios-arm64*/$fw.framework" | head -1)
+              SRC=$(find ../FFmpegKit/Sources/$fw.xcframework -type d -path "*ios-arm64*/$fw.framework" | head -1)
               echo "embed补齐 $fw <- $SRC"
               test -n "$SRC"
               cp -R "$SRC" "$APP/Frameworks/"
