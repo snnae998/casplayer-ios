@@ -1118,22 +1118,22 @@ struct SeriesDetailView: View {
     /// 图与标题之间不留模糊空区、无断层。
     private func immersiveBackdrop(width: CGFloat) -> some View {
         let imageHeight = backdropImageHeight(width: width)
-        // 渐变只做图下沿一小段淡出（36pt），不再留大片渐变空区；
-        // 标题紧跟图下沿、压在这段淡出上
+        // 渐变段占大图下部约三成：图下部渐渐融入主色底色（参考图式），
+        // 不是硬边切断，也不是图外大片渐变空区；标题紧跟图下沿
         let height = imageHeight + 36
         let imageBottom = imageHeight / height
         let fadeMask = LinearGradient(stops: [
             .init(color: .white, location: 0),
-            .init(color: .white, location: max(imageBottom - 0.10, 0)),
-            .init(color: .white.opacity(0.5), location: min(imageBottom + 0.05, 1)),
+            .init(color: .white, location: max(imageBottom - 0.30, 0)),
+            .init(color: .white.opacity(0.45), location: min(imageBottom + 0.02, 1)),
             .init(color: .clear, location: 1.0),
         ], startPoint: .top, endPoint: .bottom)
         // 渐变区再叠一层向底色过渡，保证标题文字可读（深/浅色都成立）
         let scrim = LinearGradient(stops: [
             .init(color: .clear, location: 0),
-            .init(color: .clear, location: max(imageBottom - 0.14, 0)),
-            .init(color: pageTopColor.opacity(0.55),
-                  location: min(imageBottom + 0.04, 1)),
+            .init(color: .clear, location: max(imageBottom - 0.32, 0)),
+            .init(color: pageTopColor.opacity(0.65),
+                  location: min(imageBottom + 0.02, 1)),
             .init(color: pageTopColor, location: 1.0),
         ], startPoint: .top, endPoint: .bottom)
         return ZStack(alignment: .top) {
