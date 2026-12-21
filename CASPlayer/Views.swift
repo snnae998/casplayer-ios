@@ -732,6 +732,8 @@ struct SeriesDetailView: View {
     @State private var externalRemember = false
     /// 来源选择是给外部播放用的（选完来源再弹播放器选择，不直接内播）。
     @State private var externalForSourcePicker = false
+    /// 短按一键拉起时待用的默认播放器（多来源先选来源再直达，不弹 Sheet）。
+    @State private var pendingDirectPlayer: ExternalPlayerPrefs.Player?
     @State private var progressTick = 0
     /// 详情页当前选中的季（nil = 跟随上次播放集所在季/第一季）。
     @State private var selectedSeason: Int?
@@ -938,9 +940,14 @@ struct SeriesDetailView: View {
                 Button(ep.label.isEmpty ? ep.name : ep.label) {
                     if externalForSourcePicker {
                         externalForSourcePicker = false
-                        externalEntry = ep
-                        externalRemember = ExternalPlayerPrefs.defaultId != nil
-                        withAnimation(.easeInOut(duration: 0.25)) { showExternalPicker = true }
+                        if let player = pendingDirectPlayer {
+                            pendingDirectPlayer = nil
+                            Task { await playExternal(ep, player: player) }
+                        } else {
+                            externalEntry = ep
+                            externalRemember = ExternalPlayerPrefs.defaultId != nil
+                            withAnimation(.easeInOut(duration: 0.25)) { showExternalPicker = true }
+                        }
                     } else {
                         Task { await play(ep) }
                     }
@@ -1651,39 +1658,75 @@ struct SeriesDetailView: View {
         .id(progressTick)
     }
 
-    /// 播放键缩短 + 外部播放键并排（照用户设计图：两个白色胶囊）。
+    /// 主播放键收窄（约八成宽）+ 右侧同高圆形白底外链按钮。
+    /// 短按：有默认外部播放器直接一键拉起，没设默认弹底部 Sheet；
+    /// 长按：弹 Sheet 换播放器/设默认。
     private var playRow: some View {
         HStack(spacing: 12) {
             continueButton
-            Button {
-                guard let target = displayTarget else { return }
-                let group = targetGroup(for: target)
-                if group.count == 1 {
-                    externalEntry = group[0]
-                    externalRemember = ExternalPlayerPrefs.defaultId != nil
-                    withAnimation(.easeInOut(duration: 0.25)) { showExternalPicker = true }
-                } else {
-                    externalForSourcePicker = true
-                    sourceChoices = group
-                    showSourcePicker = true
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.up.right.circle")
-                        .font(.system(size: 17, weight: .semibold))
-                    Text("外部播放")
-                        .font(.system(size: 16, weight: .semibold))
-                }
-                .frame(width: 128, height: 56)
-                .background(Color.white, in: Capsule())
+            Image(systemName: "arrow.up.right")
+                .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(.black)
+                .frame(width: 56, height: 56)
+                .background(Color.white, in: Circle())
                 .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
-            }
-            .buttonStyle(.plain)
-            .disabled(preparingId != nil || displayTarget == nil)
-            .opacity(preparingId != nil || displayTarget == nil ? 0.5 : 1)
+                .contentShape(Circle())
+                .opacity(preparingId != nil || displayTarget == nil ? 0.5 : 1)
+                .gesture(
+                    LongPressGesture(minimumDuration: 0.45)
+                        .exclusively(before: TapGesture())
+                        .onEnded { value in
+                            guard preparingId == nil, displayTarget != nil else { return }
+                            switch value {
+                            case .first:
+                                openExternalPicker()
+                            case .second:
+                                externalShortTap()
+                            }
+                        }
+                )
+                .accessibilityLabel("外部播放")
         }
         .padding(.horizontal, 32)
+    }
+
+    /// 短按外链：默认播放器已装则直接拉起，否则弹 Sheet 选/设默认。
+    private func externalShortTap() {
+        guard let target = displayTarget else { return }
+        let group = targetGroup(for: target)
+        if let defaultId = ExternalPlayerPrefs.defaultId,
+           let player = ExternalPlayerPrefs.installedPlayers.first(where: { $0.id == defaultId }) {
+            if group.count == 1 {
+                Task { await playExternal(group[0], player: player) }
+            } else {
+                pendingDirectPlayer = player
+                externalForSourcePicker = true
+                sourceChoices = group
+                showSourcePicker = true
+            }
+        } else {
+            openExternalPicker()
+        }
+    }
+
+    /// 弹底部 Sheet：只列已装播放器（canOpenURL 检测）；一个没装直接提示不弹。
+    private func openExternalPicker() {
+        guard let target = displayTarget else { return }
+        guard !ExternalPlayerPrefs.installedPlayers.isEmpty else {
+            errorText = "未检测到已安装的外部播放器（Infuse / nPlayer / VLC / SenPlayer）"
+            return
+        }
+        let group = targetGroup(for: target)
+        if group.count == 1 {
+            externalEntry = group[0]
+            externalRemember = ExternalPlayerPrefs.defaultId != nil
+            withAnimation(.easeInOut(duration: 0.25)) { showExternalPicker = true }
+        } else {
+            pendingDirectPlayer = nil
+            externalForSourcePicker = true
+            sourceChoices = group
+            showSourcePicker = true
+        }
     }
 
     /// 图标排：只放有真实功能的（已看勾选、收藏）。
@@ -2147,7 +2190,7 @@ struct SeriesDetailView: View {
                         .font(.system(size: 13)).foregroundStyle(.secondary)
                         .padding(.top, 4)
                     HStack(spacing: 0) {
-                        ForEach(ExternalPlayerPrefs.players, id: \.id) { player in
+                        ForEach(ExternalPlayerPrefs.installedPlayers, id: \.id) { player in
                             Button {
                                 openExternal(player)
                             } label: {
@@ -2342,6 +2385,20 @@ enum ExternalPlayerPrefs {
         Player(id: "vlc", name: "VLC"),
         Player(id: "senplayer", name: "SenPlayer"),
     ]
+    /// canOpenURL 探测（scheme 已登记 LSApplicationQueriesSchemes）。
+    static var installedPlayers: [Player] {
+        players.filter { player in
+            let probe: String
+            switch player.id {
+            case "infuse": probe = "infuse://"
+            case "nplayer": probe = "nplayer-https://"
+            case "vlc": probe = "vlc-x-callback://"
+            default: probe = "senplayer://"
+            }
+            guard let url = URL(string: probe) else { return false }
+            return UIApplication.shared.canOpenURL(url)
+        }
+    }
     static var defaultId: String? {
         get { UserDefaults.standard.string(forKey: "external_player_default") }
         set {
