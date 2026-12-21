@@ -1490,6 +1490,7 @@ struct SeriesDetailView: View {
                         .foregroundStyle(.primary)
                         .contentShape(Rectangle())
                     }
+                    .tint(.primary)
                     Spacer()
                     Button { pageCards(proxy, groups: groups, direction: -1) } label: {
                         Image(systemName: "arrow.left.to.line")
@@ -1535,7 +1536,7 @@ struct SeriesDetailView: View {
                         }
                         .padding(.horizontal, 16)
                     }
-                    .frame(height: 35)
+                    .frame(height: 34)
                     .id("numbers-\(season)")
                     .onAppear {
                         if let targetId = scrollTargetGroupId,
@@ -1587,9 +1588,9 @@ struct SeriesDetailView: View {
         } label: {
             Text(ep.episode.map(String.init) ?? "·")
                 .font(.system(size: 15, weight: isCurrent ? .semibold : .regular))
-                .foregroundStyle(isCurrent ? Color.black : Color.primary.opacity(0.8))
-                .frame(minWidth: 35, minHeight: 35)
-                .background(isCurrent ? Color.white : Color.secondary.opacity(0.16),
+                .foregroundStyle(isCurrent ? Color.black : Color.secondary)
+                .frame(minWidth: 34, minHeight: 34)
+                .background(isCurrent ? Color.white : Color.white.opacity(0.45),
                             in: Circle())
                 .shadow(color: .black.opacity(isCurrent ? 0.10 : 0), radius: 3, y: 1)
         }
@@ -1649,13 +1650,13 @@ struct SeriesDetailView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 .overlay(
                     RoundedRectangle(cornerRadius: 14)
-                        .stroke(isCurrent ? Color.blue : Color.clear, lineWidth: 2.5)
+                        .stroke(isCurrent ? Color.white : Color.clear, lineWidth: 2.5)
                 )
                 Text(cardTitle(ep))
                     .font(.system(size: 15, weight: .medium)).foregroundStyle(.primary)
                     .lineLimit(1).frame(height: 20, alignment: .topLeading)
                 Text(ep.overview ?? "")
-                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                    .font(.system(size: 13)).foregroundStyle(overviewColor)
                     .lineSpacing(2).lineLimit(2)
                     .frame(height: 36, alignment: .topLeading)
                 Text(group.map(\.label).filter { !$0.isEmpty }.joined(separator: " / "))
