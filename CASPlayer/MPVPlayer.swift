@@ -1,6 +1,124 @@
 import Foundation
 import UIKit
-import libmpv
+import Darwin
+
+// mpv 懒加载：主程序不链接 libmpv，启动时 dyld 不加载 mpv 库链，
+// 避免 iOS 15 因新工具链库缺符号启动闪退。仅 iOS 16+ 选 mpv 内核、
+// 打开播放器时才 dlopen。C API 结构体/常量按 libmpv client.h 自行声明。
+private struct MPVEvent {
+    var eventId: Int32
+    var error: Int32
+    var replyUserdata: UInt64
+    var data: UnsafeMutableRawPointer?
+}
+private struct MPVEventProperty {
+    var name: UnsafePointer<CChar>
+    var format: Int32
+    var data: UnsafeMutableRawPointer?
+}
+private struct MPVEventEndFile {
+    var reason: Int32
+    var error: Int32
+    var playlistEntryId: Int64
+    var playlistInsertId: Int64
+    var playlistInsertNumEntries: Int32
+}
+private enum MPVConst {
+    static let formatFlag: Int32 = 3
+    static let formatInt64: Int32 = 4
+    static let formatDouble: Int32 = 5
+    static let eventNone: Int32 = 0
+    static let eventEndFile: Int32 = 7
+    static let eventFileLoaded: Int32 = 8
+    static let eventPropertyChange: Int32 = 22
+    static let endReasonEOF: Int32 = 0
+    static let endReasonError: Int32 = 4
+}
+
+private typealias MPVHandle = OpaquePointer
+private final class MPVLib {
+    typealias Handle = MPVHandle
+    typealias CreateFn = @convention(c) () -> Handle?
+    let create: CreateFn
+    typealias RequestLogMessagesFn = @convention(c) (Handle, UnsafePointer<CChar>) -> Int32
+    let requestLogMessages: RequestLogMessagesFn
+    typealias SetOptionFn = @convention(c) (Handle, UnsafePointer<CChar>, Int32, UnsafeMutableRawPointer?) -> Int32
+    let setOption: SetOptionFn
+    typealias SetOptionStringFn = @convention(c) (Handle, UnsafePointer<CChar>, UnsafePointer<CChar>) -> Int32
+    let setOptionString: SetOptionStringFn
+    typealias InitializeFn = @convention(c) (Handle) -> Int32
+    let initialize: InitializeFn
+    typealias ObservePropertyFn = @convention(c) (Handle, UInt64, UnsafePointer<CChar>, Int32) -> Int32
+    let observeProperty: ObservePropertyFn
+    typealias SetWakeupCallbackFn = @convention(c) (Handle, (@convention(c) (UnsafeMutableRawPointer?) -> Void)?, UnsafeMutableRawPointer?) -> Void
+    let setWakeupCallback: SetWakeupCallbackFn
+    typealias SetPropertyFn = @convention(c) (Handle, UnsafePointer<CChar>, Int32, UnsafeMutableRawPointer?) -> Int32
+    let setProperty: SetPropertyFn
+    typealias GetPropertyFn = @convention(c) (Handle, UnsafePointer<CChar>, Int32, UnsafeMutableRawPointer?) -> Int32
+    let getProperty: GetPropertyFn
+    typealias SetPropertyStringFn = @convention(c) (Handle, UnsafePointer<CChar>, UnsafePointer<CChar>) -> Int32
+    let setPropertyString: SetPropertyStringFn
+    typealias GetPropertyStringFn = @convention(c) (Handle, UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?
+    let getPropertyString: GetPropertyStringFn
+    typealias FreeFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
+    let free: FreeFn
+    typealias CommandFn = @convention(c) (Handle, UnsafePointer<UnsafePointer<CChar>?>) -> Int32
+    let command: CommandFn
+    typealias WaitEventFn = @convention(c) (Handle, Double) -> UnsafePointer<MPVEvent>?
+    let waitEvent: WaitEventFn
+    typealias TerminateDestroyFn = @convention(c) (Handle) -> Void
+    let terminateDestroy: TerminateDestroyFn
+
+    private init?() {
+        let paths = [
+            "@rpath/libmpv.framework/libmpv",
+            (Bundle.main.privateFrameworksPath ?? "") + "/libmpv.framework/libmpv",
+        ]
+        var handle: UnsafeMutableRawPointer?
+        for path in paths where !path.hasPrefix("/libmpv") {
+            handle = dlopen(path, RTLD_NOW | RTLD_GLOBAL)
+            if handle != nil { break }
+        }
+        guard let handle else { return nil }
+        func sym<T>(_ name: String, _ type: T.Type) -> T? {
+            guard let p = dlsym(handle, name) else { return nil }
+            return unsafeBitCast(p, to: T.self)
+        }
+        guard let create = sym("mpv_create", CreateFn.self),
+              let requestLogMessages = sym("mpv_request_log_messages", RequestLogMessagesFn.self),
+              let setOption = sym("mpv_set_option", SetOptionFn.self),
+              let setOptionString = sym("mpv_set_option_string", SetOptionStringFn.self),
+              let initialize = sym("mpv_initialize", InitializeFn.self),
+              let observeProperty = sym("mpv_observe_property", ObservePropertyFn.self),
+              let setWakeupCallback = sym("mpv_set_wakeup_callback", SetWakeupCallbackFn.self),
+              let setProperty = sym("mpv_set_property", SetPropertyFn.self),
+              let getProperty = sym("mpv_get_property", GetPropertyFn.self),
+              let setPropertyString = sym("mpv_set_property_string", SetPropertyStringFn.self),
+              let getPropertyString = sym("mpv_get_property_string", GetPropertyStringFn.self),
+              let free = sym("mpv_free", FreeFn.self),
+              let command = sym("mpv_command", CommandFn.self),
+              let waitEvent = sym("mpv_wait_event", WaitEventFn.self),
+              let terminateDestroy = sym("mpv_terminate_destroy", TerminateDestroyFn.self)
+        else { return nil }
+        self.create = create
+        self.requestLogMessages = requestLogMessages
+        self.setOption = setOption
+        self.setOptionString = setOptionString
+        self.initialize = initialize
+        self.observeProperty = observeProperty
+        self.setWakeupCallback = setWakeupCallback
+        self.setProperty = setProperty
+        self.getProperty = getProperty
+        self.setPropertyString = setPropertyString
+        self.getPropertyString = getPropertyString
+        self.free = free
+        self.command = command
+        self.waitEvent = waitEvent
+        self.terminateDestroy = terminateDestroy
+    }
+
+    static let shared: MPVLib? = MPVLib()
+}
 
 /// mpv 内核（libmpv + MoltenVK/gpu-next + libdovi）：杜比视界正确解码，
 /// 不再像 KSPlayer 免费版那样 P5 发紫。控件层复用现有自绘控件，
@@ -17,6 +135,7 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
 
     private let metalLayer = MPVMetalLayer()
     private var mpv: OpaquePointer?
+    private var api: MPVLib? { MPVLib.shared }
     private let queue = DispatchQueue(label: "casplayer.mpv", qos: .userInitiated)
     private var lastReport: TimeInterval = -10
     private var pendingStart: TimeInterval = 0
@@ -70,19 +189,21 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
 
     @objc private func enterBackground() {
         pausePlayback()
-        if let mpv { mpv_set_option_string(mpv, "vid", "no") }
+        if let mpv { api?.setOptionString(mpv, "vid", "no") }
     }
 
     @objc private func enterForeground() {
-        if let mpv { mpv_set_option_string(mpv, "vid", "auto") }
+        if let mpv { api?.setOptionString(mpv, "vid", "auto") }
     }
 
     private func setupMpv() {
-        guard let handle = mpv_create() else { onError?(); return }
+        guard let api, let handle = api.create() else { onError?(); return }
         mpv = handle
-        mpv_request_log_messages(handle, "no")
+        _ = api.requestLogMessages(handle, "no")
         var layer = metalLayer
-        mpv_set_option(handle, "wid", MPV_FORMAT_INT64, &layer)
+        withUnsafeMutablePointer(to: &layer) {
+            _ = api.setOption(handle, "wid", MPVConst.formatInt64, UnsafeMutableRawPointer($0))
+        }
         let options: [(String, String)] = [
             ("vo", "gpu-next"),
             ("gpu-api", "vulkan"),
@@ -103,14 +224,14 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
             ("osc", "no"),
             ("input-default-bindings", "no"),
         ]
-        for (key, value) in options { mpv_set_option_string(handle, key, value) }
+        for (key, value) in options { api.setOptionString(handle, key, value) }
         let subtitleOn = UserDefaults.standard.object(forKey: "subtitle_default") as? Bool ?? true
-        mpv_set_option_string(handle, "sid", subtitleOn ? "auto" : "no")
-        mpv_initialize(handle)
-        mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE)
-        mpv_observe_property(handle, 0, "duration", MPV_FORMAT_DOUBLE)
-        mpv_observe_property(handle, 0, "pause", MPV_FORMAT_FLAG)
-        mpv_set_wakeup_callback(handle, { ctx in
+        _ = api.setOptionString(handle, "sid", subtitleOn ? "auto" : "no")
+        _ = api.initialize(handle)
+        _ = api.observeProperty(handle, 0, "time-pos", MPVConst.formatDouble)
+        _ = api.observeProperty(handle, 0, "duration", MPVConst.formatDouble)
+        _ = api.observeProperty(handle, 0, "pause", MPVConst.formatFlag)
+        api.setWakeupCallback(handle, { ctx in
             guard let ctx else { return }
             Unmanaged<MPVPlayerViewController>.fromOpaque(ctx).takeUnretainedValue().readEvents()
         }, Unmanaged.passUnretained(self).toOpaque())
@@ -141,21 +262,21 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
     private func setRate(_ rate: Double) {
         guard let mpv else { return }
         var value = rate
-        mpv_set_property(mpv, "speed", MPV_FORMAT_DOUBLE, &value)
+        _ = api?.setProperty(mpv, "speed", MPVConst.formatDouble, &value)
     }
 
     private struct Track { let id: Int64; let name: String; let selected: Bool }
     private func tracks(type: String) -> [Track] {
         guard let mpv else { return [] }
         var count: Int64 = 0
-        mpv_get_property(mpv, "track-list/count", MPV_FORMAT_INT64, &count)
+        _ = api?.getProperty(mpv, "track-list/count", MPVConst.formatInt64, &count)
         var result: [Track] = []
         for i in 0..<count {
             guard getString("track-list/\(i)/type") == type else { continue }
             var id: Int64 = 0
-            mpv_get_property(mpv, "track-list/\(i)/id", MPV_FORMAT_INT64, &id)
+            _ = api?.getProperty(mpv, "track-list/\(i)/id", MPVConst.formatInt64, &id)
             var selected: Int64 = 0
-            mpv_get_property(mpv, "track-list/\(i)/selected", MPV_FORMAT_FLAG, &selected)
+            _ = api?.getProperty(mpv, "track-list/\(i)/selected", MPVConst.formatFlag, &selected)
             let title = getString("track-list/\(i)/title")
             let lang = getString("track-list/\(i)/lang")
             let codec = getString("track-list/\(i)/codec")
@@ -174,7 +295,7 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
         let list = tracks(type: "audio")
         guard list.indices.contains(index), let mpv else { return }
         var id = list[index].id
-        mpv_set_property(mpv, "aid", MPV_FORMAT_INT64, &id)
+        _ = api?.setProperty(mpv, "aid", MPVConst.formatInt64, &id)
     }
     func subtitleList() -> [(name: String, selected: Bool)] {
         tracks(type: "sub").map { ($0.name, $0.selected) }
@@ -182,46 +303,46 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
     func selectSubtitle(_ index: Int?) {
         guard let mpv else { return }
         guard let index else {
-            mpv_set_property_string(mpv, "sid", "no")
+            _ = api?.setPropertyString(mpv, "sid", "no")
             return
         }
         let list = tracks(type: "sub")
         guard list.indices.contains(index) else { return }
         var id = list[index].id
-        mpv_set_property(mpv, "sid", MPV_FORMAT_INT64, &id)
+        _ = api?.setProperty(mpv, "sid", MPVConst.formatInt64, &id)
     }
 
     // MARK: - mpv helpers
 
     private func getString(_ name: String) -> String? {
-        guard let mpv, let cstr = mpv_get_property_string(mpv, name) else { return nil }
-        defer { mpv_free(cstr) }
+        guard let mpv, let cstr = api?.getPropertyString(mpv, name) else { return nil }
+        defer { api?.free(cstr) }
         return String(cString: cstr)
     }
     private func setFlag(_ name: String, _ flag: Bool) {
         guard let mpv else { return }
         var data: Int64 = flag ? 1 : 0
-        mpv_set_property(mpv, name, MPV_FORMAT_FLAG, &data)
+        _ = api?.setProperty(mpv, name, MPVConst.formatFlag, &data)
     }
     private func command(_ name: String, args: [String]) {
         guard let mpv else { return }
         var cargs: [UnsafePointer<CChar>?] = ([name] + args).map { UnsafePointer(strdup($0)) }
         cargs.append(nil)
         defer { cargs.forEach { if let p = $0 { free(UnsafeMutablePointer(mutating: p)) } } }
-        mpv_command(mpv, &cargs)
+        _ = api?.command(mpv, &cargs)
     }
 
     private func readEvents() {
         queue.async { [weak self] in
-            guard let self, let mpv = self.mpv, !self.destroyed else { return }
+            guard let self, let mpv = self.mpv, let api = self.api, !self.destroyed else { return }
             while true {
-                guard let event = mpv_wait_event(mpv, 0) else { break }
-                let id = event.pointee.event_id
-                if id == MPV_EVENT_NONE { break }
+                guard let event = api.waitEvent(mpv, 0) else { break }
+                let id = event.pointee.eventId
+                if id == MPVConst.eventNone { break }
                 switch id {
-                case MPV_EVENT_PROPERTY_CHANGE:
+                case MPVConst.eventPropertyChange:
                     guard let data = event.pointee.data else { continue }
-                    let property = UnsafePointer<mpv_event_property>(OpaquePointer(data)).pointee
+                    let property = UnsafePointer<MPVEventProperty>(OpaquePointer(data)).pointee
                     let name = String(cString: property.name)
                     guard let value = property.data else { continue }
                     DispatchQueue.main.async { [weak self] in
@@ -244,7 +365,7 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                         default: break
                         }
                     }
-                case MPV_EVENT_FILE_LOADED:
+                case MPVConst.eventFileLoaded:
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
                         if self.pendingStart > 1 {
@@ -253,17 +374,17 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                         }
                         self.setRate(self.control?.rate ?? PlaybackPrefs.defaultRate)
                     }
-                case MPV_EVENT_END_FILE:
-                    var reason = MPV_END_FILE_REASON_EOF
+                case MPVConst.eventEndFile:
+                    var reason = MPVConst.endReasonEOF
                     if let data = event.pointee.data {
-                        reason = UnsafePointer<mpv_event_end_file>(OpaquePointer(data)).pointee.reason
+                        reason = UnsafePointer<MPVEventEndFile>(OpaquePointer(data)).pointee.reason
                     }
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
-                        if reason == MPV_END_FILE_REASON_EOF {
+                        if reason == MPVConst.endReasonEOF {
                             self.control?.isPlaying = false
                             self.onEnded?()
-                        } else if reason == MPV_END_FILE_REASON_ERROR {
+                        } else if reason == MPVConst.endReasonError {
                             self.control?.isPlaying = false
                             self.onError?()
                         }
@@ -285,10 +406,10 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
     private func destroyMpv() {
         guard !destroyed, let mpv else { return }
         destroyed = true
-        mpv_set_wakeup_callback(mpv, nil, nil)
+        api?.setWakeupCallback(mpv, nil, nil)
         command("stop", args: [])
         self.mpv = nil
-        queue.async { mpv_terminate_destroy(mpv) }
+        if let api { queue.async { api.terminateDestroy(mpv) } }
     }
 
     deinit { NotificationCenter.default.removeObserver(self) }

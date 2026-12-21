@@ -44,13 +44,35 @@ jobs:
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
           echo "APP=$APP"
           test -n "$APP"
+          # mpv 懒加载校验：主程序不得链接 libmpv/libplacebo/libdovi，
+          # 否则 iOS 15 启动即加载 mpv 库链闪退。
+          echo "--- main binary linked libs (mpv chain must be absent) ---"
+          otool -L "$APP/CASPlayer"
+          if otool -L "$APP/CASPlayer" | grep -E "libmpv|libplacebo|libdovi"; then
+            echo "ERROR: main binary still links mpv chain"; exit 1
+          fi
+          # embed-only 的传递依赖框架可能没被 Xcode 嵌入，从 SPM artifacts 补齐
+          mkdir -p "$APP/Frameworks"
+          for fw in libmpv libdovi libplacebo libdav1d libcrypto libssl libopus; do
+            if [ ! -d "$APP/Frameworks/$fw.framework" ]; then
+              SRC=$(find build/SourcePackages -type d -path "*ios-arm64*/$fw.framework" | head -1)
+              echo "embed补齐 $fw <- $SRC"
+              test -n "$SRC"
+              cp -R "$SRC" "$APP/Frameworks/"
+            fi
+          done
+          ls "$APP/Frameworks"
+          # FFmpegKit 9 框架 Info.plist MinimumOSVersion 写成 100，改回 15.0
+          for plist in "$APP"/Frameworks/*.framework/Info.plist; do
+            /usr/libexec/PlistBuddy -c "Set :MinimumOSVersion 15.0" "$plist" 2>/dev/null || true
+          done
           mkdir -p Payload
           cp -R "$APP" Payload/
-          zip -qry CASPlayer-1.03-test02-unsigned.ipa Payload
-          ls -lh CASPlayer-1.03-test02-unsigned.ipa
-          unzip -l CASPlayer-1.03-test02-unsigned.ipa | head -20
+          zip -qry CASPlayer-1.03-test03-unsigned.ipa Payload
+          ls -lh CASPlayer-1.03-test03-unsigned.ipa
+          unzip -l CASPlayer-1.03-test03-unsigned.ipa | head -20
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CASPlayer-1.03-test02-unsigned-ipa
-          path: CASPlayer-1.03-test02-unsigned.ipa
+          name: CASPlayer-1.03-test03-unsigned-ipa
+          path: CASPlayer-1.03-test03-unsigned.ipa

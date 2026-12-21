@@ -69,9 +69,18 @@ enum PlaybackPrefs {
         let v = UserDefaults.standard.double(forKey: "long_press_rate"); return v > 0 ? v : 2.0
     }
     static var sleepMinutes: Int { UserDefaults.standard.integer(forKey: "sleep_timer_minutes") }
-    /// 播放内核：默认 mpv（杜比视界正确解码），可切 KSPlayer。
-    static var engine: String { UserDefaults.standard.string(forKey: "player_engine") ?? "mpv" }
-    static func engineLabel(_ v: String) -> String { v == "ksplayer" ? "KSPlayer" : "mpv" }
+    /// mpv 库套件在 iOS 15 上加载会闪退，15 只能用 KSPlayer，16+ 才可选 mpv。
+    static var mpvAvailable: Bool {
+        if #available(iOS 16.0, *) { return true }
+        return false
+    }
+    /// 播放内核：默认 KSPlayer，iOS 16+ 可选 mpv（杜比视界正确解码）。
+    /// iOS 15 无视已存选择，强制 KSPlayer。
+    static var engine: String {
+        guard mpvAvailable else { return "ksplayer" }
+        return UserDefaults.standard.string(forKey: "player_engine") == "mpv" ? "mpv" : "ksplayer"
+    }
+    static func engineLabel(_ v: String) -> String { v == "mpv" && mpvAvailable ? "mpv" : "KSPlayer" }
     static func rateLabel(_ v: Double) -> String {
         v == 1 ? "1.0x" : String(format: "%.2gx", v)
     }
@@ -850,7 +859,7 @@ struct SeriesDetailView: View {
                     playerAdjacentButton(title: "下一集", icon: "forward.end.fill", offset: 1)
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, PlaybackPrefs.engine == "ksplayer" ? 72 : 108)
+                .padding(.bottom, PlaybackPrefs.engine == "mpv" ? 108 : 72)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .opacity(playerControlsVisible ? 1 : 0)
                 .allowsHitTesting(playerControlsVisible)
@@ -861,7 +870,7 @@ struct SeriesDetailView: View {
                 .padding(.trailing, 20).padding(.top, 16)
                 .opacity(playerControlsVisible ? 1 : 0)
                 .allowsHitTesting(playerControlsVisible)
-                if PlaybackPrefs.engine != "ksplayer" {
+                if PlaybackPrefs.engine == "mpv" {
                     mpvBottomBar
                         .opacity(playerControlsVisible ? 1 : 0)
                         .allowsHitTesting(playerControlsVisible)
@@ -2256,7 +2265,7 @@ struct SettingsView: View {
     @AppStorage("default_rate") private var defaultRate = 1.0
     @AppStorage("long_press_rate") private var longPressRate = 2.0
     @AppStorage("sleep_timer_minutes") private var sleepMinutes = 0
-    @AppStorage("player_engine") private var playerEngine = "mpv"
+    @AppStorage("player_engine") private var playerEngine = "ksplayer"
     @State private var cacheSize: Int64 = 0
     @State private var confirmClearCache = false
     @State private var sweepStatus = ""
@@ -2322,12 +2331,12 @@ struct SettingsView: View {
                     }
                 }
 
-                section("播放器", footer: "mpv 内核杜比视界正确解码；KSPlayer 走苹果硬解更省电。长按画面临时倍速，松开恢复默认倍速") {
+                section("播放器", footer: PlaybackPrefs.mpvAvailable ? "默认 KSPlayer 走苹果硬解更省电；mpv 内核杜比视界正确解码。长按画面临时倍速，松开恢复默认倍速" : "iOS 15 只能用 KSPlayer 内核，mpv 需 iOS 16 或更高系统。长按画面临时倍速，松开恢复默认倍速") {
                     NavigationLink {
                         EngineEditView(playerEngine: $playerEngine)
                     } label: {
                         navRow("play.rectangle.fill", .red, "播放内核",
-                               PlaybackPrefs.engineLabel(playerEngine))
+                               PlaybackPrefs.engineLabel(PlaybackPrefs.engine))
                     }
                     .buttonStyle(.plain)
                     divider
@@ -2393,7 +2402,7 @@ struct SettingsView: View {
                             Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
                     divider
                     infoRow("play.rectangle.fill", .green, "播放内核",
-                            PlaybackPrefs.engineLabel(playerEngine))
+                            PlaybackPrefs.engineLabel(PlaybackPrefs.engine))
                 }
             }
             .padding(.horizontal, 16)
@@ -2975,10 +2984,13 @@ struct EngineEditView: View {
     var body: some View {
         Form {
             Section {
-                pickRow("mpv", "杜比视界/HDR 正确解码，字幕与兼容性强",
-                        selected: playerEngine != "ksplayer") { playerEngine = "mpv" }
-                pickRow("KSPlayer", "苹果硬解更省电，杜比视界 P5 可能发紫",
-                        selected: playerEngine == "ksplayer") { playerEngine = "ksplayer" }
+                pickRow("KSPlayer", "默认内核，苹果硬解更省电，杜比视界 P5 可能发紫",
+                        selected: PlaybackPrefs.engine == "ksplayer") { playerEngine = "ksplayer" }
+                pickRow("mpv", PlaybackPrefs.mpvAvailable
+                            ? "杜比视界/HDR 正确解码，字幕与兼容性强"
+                            : "需 iOS 16 或更高系统，当前系统不可用",
+                        selected: PlaybackPrefs.engine == "mpv",
+                        disabled: !PlaybackPrefs.mpvAvailable) { playerEngine = "mpv" }
             } footer: {
                 Text("切换后下次打开播放器生效，正在播的不受影响。")
             }
@@ -2987,11 +2999,12 @@ struct EngineEditView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
     private func pickRow(_ label: String, _ detail: String, selected: Bool,
+                         disabled: Bool = false,
                          action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(label).foregroundColor(Color(uiColor: .label))
+                    Text(label).foregroundColor(Color(uiColor: disabled ? .tertiaryLabel : .label))
                     Text(detail).font(.footnote)
                         .foregroundColor(Color(uiColor: .secondaryLabel))
                 }
@@ -3002,6 +3015,7 @@ struct EngineEditView: View {
                 }
             }
         }
+        .disabled(disabled)
     }
 }
 

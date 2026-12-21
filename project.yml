@@ -12,14 +12,18 @@ targets:
     dependencies:
       - package: KSPlayer
         product: KSPlayer
+      # mpv 懒加载：只嵌入不链接，主程序启动不加载 mpv 库链（iOS 15 防闪退），
+      # iOS 16+ 选 mpv 时 dlopen。传递依赖框架由 CI 打包步补齐校验。
       - package: FFmpegKit
         product: libmpv
+        embed: true
+        link: false
     info:
       path: CASPlayer/Info.plist
       properties:
         CFBundleDisplayName: CASPlayer
-        CFBundleShortVersionString: "1.03-test02"
-        CFBundleVersion: "43"
+        CFBundleShortVersionString: "1.03-test03"
+        CFBundleVersion: "44"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

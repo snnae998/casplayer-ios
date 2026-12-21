@@ -57,11 +57,11 @@ struct PlayerView: UIViewControllerRepresentable {
     var onTap: (() -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIViewController {
-        // 设置页选内核：默认 mpv（杜比视界正确解码），可切回 KSPlayer
+        // 设置页选内核：默认 KSPlayer；iOS 16+ 可选 mpv，iOS 15 强制 KSPlayer
         let engine: PlayerEngine & UIViewController =
-            PlaybackPrefs.engine == "ksplayer"
-                ? KSPlayerViewController()
-                : MPVPlayerViewController()
+            PlaybackPrefs.engine == "mpv"
+                ? MPVPlayerViewController()
+                : KSPlayerViewController()
         engine.mediaURL = url
         engine.mediaTitle = title
         engine.startTime = startTime
