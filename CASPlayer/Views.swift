@@ -2553,7 +2553,7 @@ struct Cloud189EditView: View {
 
 /// 还原文件夹填写（二级页）。
 /// 还原文件清理二级页：保留时长选择（照安卓 TEMP_RETENTION_OPTIONS，默认1天）
-/// + 清理过期文件 + 立即清理还原文件（红色二次确认）。
+/// + 只清过期文件 + 清空全部还原文件（红色二次确认）。
 struct RestoreCleanupView: View {
     @Binding var retentionMinutes: Int
     @State private var working = false
@@ -2591,16 +2591,16 @@ struct RestoreCleanupView: View {
                         working = false
                     }
                 } label: {
-                    Text(working ? "正在清理…" : "清理过期文件")
+                    Text(working ? "正在清理…" : "只清过期文件")
                 }
                 .disabled(working)
                 Button(role: .destructive) {
                     confirmClearAll = true
                 } label: {
-                    Text("立即清理还原文件").foregroundColor(.red)
+                    Text("清空全部还原文件").foregroundColor(.red)
                 }
                 .disabled(working)
-                .confirmationDialog("立即清理还原文件？", isPresented: $confirmClearAll,
+                .confirmationDialog("清空全部还原文件？", isPresented: $confirmClearAll,
                                     titleVisibility: .visible) {
                     Button("全部删进回收站", role: .destructive) {
                         working = true
