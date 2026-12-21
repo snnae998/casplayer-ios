@@ -254,7 +254,7 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                         self.setRate(self.control?.rate ?? PlaybackPrefs.defaultRate)
                     }
                 case MPV_EVENT_END_FILE:
-                    var reason: Int32 = 0
+                    var reason = MPV_END_FILE_REASON_EOF
                     if let data = event.pointee.data {
                         reason = UnsafePointer<mpv_event_end_file>(OpaquePointer(data)).pointee.reason
                     }
@@ -304,14 +304,5 @@ final class MPVMetalLayer: CAMetalLayer {
             }
         }
     }
-    override var wantsExtendedDynamicRangeContent: Bool {
-        get { super.wantsExtendedDynamicRangeContent }
-        set {
-            if Thread.isMainThread {
-                super.wantsExtendedDynamicRangeContent = newValue
-            } else {
-                DispatchQueue.main.sync { super.wantsExtendedDynamicRangeContent = newValue }
-            }
-        }
-    }
+
 }

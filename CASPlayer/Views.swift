@@ -761,8 +761,6 @@ struct SeriesDetailView: View {
     @State private var sleepTask: Task<Void, Never>?
     /// SenPlayer 式播放控件层状态。
     @StateObject private var playerControl = PlayerControl()
-    @State private var playerLocked = false
-    @State private var showPlayerInfo = false
     @State private var scrubValue: Double?
     @AppStorage("auto_next") private var playerAutoNext = true
 
@@ -778,7 +776,6 @@ struct SeriesDetailView: View {
             guard !Task.isCancelled, !showEpisodeList else { return }
             withAnimation(.easeInOut(duration: 0.25)) {
                 playerControlsVisible = false
-                showPlayerInfo = false
             }
         }
     }
@@ -822,8 +819,6 @@ struct SeriesDetailView: View {
             sleepTask?.cancel(); sleepTask = nil
             playURL = nil
             playerNotice = nil
-            playerLocked = false
-            showPlayerInfo = false
             scrubValue = nil
             showEpisodeList = false
             playerSourceChoices = []
@@ -847,9 +842,30 @@ struct SeriesDetailView: View {
                                onTap: { togglePlayerControls() })
                     .ignoresSafeArea()
                 }
-                playerControlLayer
-                    .opacity(playerControlsVisible ? 1 : 0)
-                    .allowsHitTesting(playerControlsVisible)
+                // 1.02 式浮层：上一集/下一集 + 选集/关闭，随控制栏显隐；
+                // KSPlayer 用自带控件，mpv 无自带控件，补一条同风格底栏。
+                HStack {
+                    playerAdjacentButton(title: "上一集", icon: "backward.end.fill", offset: -1)
+                    Spacer()
+                    playerAdjacentButton(title: "下一集", icon: "forward.end.fill", offset: 1)
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, PlaybackPrefs.engine == "ksplayer" ? 72 : 108)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .opacity(playerControlsVisible ? 1 : 0)
+                .allowsHitTesting(playerControlsVisible)
+                HStack(spacing: 12) {
+                    glassButton("list.bullet") { openEpisodeList() }
+                    glassButton("xmark") { closePlayer() }
+                }
+                .padding(.trailing, 20).padding(.top, 16)
+                .opacity(playerControlsVisible ? 1 : 0)
+                .allowsHitTesting(playerControlsVisible)
+                if PlaybackPrefs.engine != "ksplayer" {
+                    mpvBottomBar
+                        .opacity(playerControlsVisible ? 1 : 0)
+                        .allowsHitTesting(playerControlsVisible)
+                }
                 if showEpisodeList {
                     playerEpisodeList
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
@@ -917,232 +933,87 @@ struct SeriesDetailView: View {
         showPlayer = false
     }
 
-    // MARK: - SenPlayer 式播放控件层（只放有真实功能的按钮）
+    // MARK: - mpv 底栏（1.02 风格：播放/进度/时间/倍速/字幕/音轨）
 
-    private var playerControlLayer: some View {
-        ZStack {
-            VStack(spacing: 0) {
-                if !playerLocked {
-                    // 顶部一排线条图标：关闭 / 全屏 / 旋转 / 定时
-                    HStack(spacing: 34) {
-                        playerIcon("xmark", size: 22) { closePlayer() }
-                        playerIcon("arrow.up.left.and.arrow.down.right", size: 20) {
-                            Orientation.landscape()
-                        }
-                        playerIcon("arrow.triangle.2.circlepath", size: 21) {
-                            // 左右横屏互换
-                            if UIApplication.shared.statusBarOrientation == .landscapeLeft {
-                                Orientation.force(.landscapeRight, .landscapeLeft)
-                            } else {
-                                Orientation.force(.landscapeLeft, .landscapeRight)
-                            }
-                        }
-                        Menu {
-                            ForEach([0, 15, 30, 45, 60, 90, 120], id: \.self) { minutes in
-                                Button {
-                                    UserDefaults.standard.set(minutes, forKey: "sleep_timer_minutes")
-                                    startSleepTimer()
-                                    playerNotice = minutes == 0 ? "定时关闭已关"
-                                        : "定时关闭：\(minutes) 分钟后退出"
-                                    scheduleHidePlayerControls()
-                                } label: {
-                                    if PlaybackPrefs.sleepMinutes == minutes {
-                                        Label(PlaybackPrefs.sleepLabel(minutes), systemImage: "checkmark")
-                                    } else {
-                                        Text(PlaybackPrefs.sleepLabel(minutes))
-                                    }
-                                }
-                            }
+    private var mpvBottomBar: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 14) {
+                Button { playerControl.togglePlay(); showPlayerControls() } label: {
+                    Image(systemName: playerControl.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 20)).foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                }
+                Text(playerTimeLabel(scrubValue ?? playerControl.current))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.white)
+                Slider(value: Binding(
+                    get: { scrubValue ?? playerControl.current },
+                    set: { scrubValue = $0 }
+                ), in: 0...max(playerControl.total, 1)) { editing in
+                    if editing {
+                        hideControlsTask?.cancel()
+                    } else if let target = scrubValue {
+                        playerControl.seek(to: target)
+                        scrubValue = nil
+                        showPlayerControls()
+                    }
+                }
+                .tint(.white)
+                Text(playerTimeLabel(playerControl.total))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.white)
+                Menu {
+                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { value in
+                        Button {
+                            playerControl.setRate(value); showPlayerControls()
                         } label: {
-                            Image(systemName: "clock")
-                                .font(.system(size: 21, weight: .regular))
-                                .foregroundStyle(.white)
-                                .frame(width: 40, height: 40)
+                            if playerControl.rate == value {
+                                Label(PlaybackPrefs.rateLabel(value), systemImage: "checkmark")
+                            } else { Text(PlaybackPrefs.rateLabel(value)) }
                         }
-                        Spacer()
                     }
-                    .padding(.horizontal, 22)
-                    .padding(.top, 10)
-                    .background(LinearGradient(colors: [.black.opacity(0.55), .clear],
-                                               startPoint: .top, endPoint: .bottom))
+                } label: {
+                    Text(PlaybackPrefs.rateLabel(playerControl.rate))
+                        .font(.caption.weight(.semibold)).foregroundStyle(.white)
+                        .frame(minWidth: 40, minHeight: 36)
                 }
-                Spacer()
-                if playerLocked {
-                    HStack {
-                        playerIcon("lock.fill", size: 20) {
-                            playerLocked = false
-                            showPlayerControls()
-                        }
-                        Spacer()
-                    }
-                    .padding(.horizontal, 22)
-                    .padding(.bottom, 18)
-                } else {
-                    VStack(spacing: 6) {
-                        // 信息 i（左） + 圆圈图标排（右）：音轨 / 字幕 / 倍速 D / 更多
-                        HStack(spacing: 18) {
-                            playerIcon("info.circle", size: 20) {
-                                withAnimation(.easeInOut(duration: 0.2)) { showPlayerInfo.toggle() }
-                                scheduleHidePlayerControls()
-                            }
-                            Spacer()
-                            let audios = playerControl.audioTracks()
-                            if audios.count > 1 {
-                                Menu {
-                                    ForEach(Array(audios.enumerated()), id: \.offset) { index, track in
-                                        Button {
-                                            playerControl.selectAudio(index)
-                                            scheduleHidePlayerControls()
-                                        } label: {
-                                            if track.enabled {
-                                                Label(track.name, systemImage: "checkmark")
-                                            } else {
-                                                Text(track.name)
-                                            }
-                                        }
-                                    }
-                                } label: { playerCircleIcon("waveform") }
-                            }
-                            let subtitles = playerControl.subtitles()
-                            if !subtitles.isEmpty {
-                                Menu {
-                                    Button {
-                                        playerControl.selectSubtitle(nil)
-                                        scheduleHidePlayerControls()
-                                    } label: {
-                                        if subtitles.allSatisfy({ !$0.selected }) {
-                                            Label("关闭字幕", systemImage: "checkmark")
-                                        } else {
-                                            Text("关闭字幕")
-                                        }
-                                    }
-                                    ForEach(Array(subtitles.enumerated()), id: \.offset) { index, sub in
-                                        Button {
-                                            playerControl.selectSubtitle(index)
-                                            scheduleHidePlayerControls()
-                                        } label: {
-                                            if sub.selected {
-                                                Label(sub.name, systemImage: "checkmark")
-                                            } else {
-                                                Text(sub.name)
-                                            }
-                                        }
-                                    }
-                                } label: { playerCircleIcon("captions.bubble") }
-                            }
-                            Menu {
-                                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { value in
-                                    Button {
-                                        playerControl.setRate(value)
-                                        scheduleHidePlayerControls()
-                                    } label: {
-                                        if playerControl.rate == value {
-                                            Label(PlaybackPrefs.rateLabel(value), systemImage: "checkmark")
-                                        } else {
-                                            Text(PlaybackPrefs.rateLabel(value))
-                                        }
-                                    }
-                                }
+                let subs = playerControl.subtitles()
+                if !subs.isEmpty {
+                    Menu {
+                        Button("关闭字幕") { playerControl.selectSubtitle(nil); showPlayerControls() }
+                        ForEach(Array(subs.enumerated()), id: \.offset) { index, sub in
+                            Button {
+                                playerControl.selectSubtitle(index); showPlayerControls()
                             } label: {
-                                Text("D")
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 34, height: 34)
-                                    .overlay(Circle().stroke(.white.opacity(0.85), lineWidth: 1.2))
+                                if sub.selected { Label(sub.name, systemImage: "checkmark") }
+                                else { Text(sub.name) }
                             }
-                            Menu {
-                                Button {
-                                    playerAutoNext.toggle()
-                                    scheduleHidePlayerControls()
-                                } label: {
-                                    if playerAutoNext {
-                                        Label("自动播放下一集", systemImage: "checkmark")
-                                    } else {
-                                        Text("自动播放下一集")
-                                    }
-                                }
-                                Button {
-                                    openEpisodeList()
-                                } label: {
-                                    Label("选集", systemImage: "list.bullet")
-                                }
-                            } label: { playerCircleIcon("ellipsis") }
                         }
-                        // 进度条两端时间
-                        HStack(spacing: 12) {
-                            Text(playerTimeLabel(scrubValue ?? playerControl.current))
-                                .font(.system(size: 13).monospacedDigit())
-                                .foregroundStyle(.white)
-                            Slider(value: Binding(
-                                get: { scrubValue ?? playerControl.current },
-                                set: { scrubValue = $0 }
-                            ), in: 0...max(playerControl.total, 1)) { editing in
-                                if editing {
-                                    hideControlsTask?.cancel()
-                                } else if let target = scrubValue {
-                                    playerControl.seek(to: target)
-                                    scrubValue = nil
-                                    scheduleHidePlayerControls()
-                                }
-                            }
-                            .tint(.white)
-                            Text(playerTimeLabel(playerControl.total))
-                                .font(.system(size: 13).monospacedDigit())
-                                .foregroundStyle(.white)
-                        }
-                        // 底行：锁 / 上一集 / 暂停 / 下一集 / 选集
-                        HStack(spacing: 0) {
-                            playerIcon("lock.open", size: 20) {
-                                playerLocked = true
-                                showPlayerInfo = false
-                                scheduleHidePlayerControls()
-                            }
-                            Spacer()
-                            playerAdjacentIcon("backward.end.fill", offset: -1)
-                            Spacer().frame(width: 44)
-                            playerIcon(playerControl.isPlaying ? "pause.fill" : "play.fill",
-                                       size: 30) {
-                                playerControl.togglePlay()
-                                scheduleHidePlayerControls()
-                            }
-                            Spacer().frame(width: 44)
-                            playerAdjacentIcon("forward.end.fill", offset: 1)
-                            Spacer()
-                            playerIcon("list.bullet", size: 20) { openEpisodeList() }
-                        }
-                    }
-                    .padding(.horizontal, 22)
-                    .padding(.bottom, 14)
-                    .background(LinearGradient(colors: [.clear, .black.opacity(0.55)],
-                                               startPoint: .top, endPoint: .bottom))
-                }
-            }
-            if showPlayerInfo, !playerLocked {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(playTitle).font(.headline)
-                    let infoLine = [meta.year, meta.genres.joined(separator: "  ")]
-                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !infoLine.isEmpty {
-                        Text(infoLine).font(.caption).foregroundStyle(.white.opacity(0.75))
-                    }
-                    if let overview = meta.overview, !overview.isEmpty {
-                        Text(overview)
-                            .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.9))
-                            .lineLimit(5)
+                    } label: {
+                        Image(systemName: "captions.bubble").foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
                     }
                 }
-                .foregroundStyle(.white)
-                .padding(16)
-                .frame(maxWidth: 460, alignment: .leading)
-                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 14))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .padding(.leading, 22)
-                .allowsHitTesting(false)
+                let audios = playerControl.audioTracks()
+                if audios.count > 1 {
+                    Menu {
+                        ForEach(Array(audios.enumerated()), id: \.offset) { index, track in
+                            Button {
+                                playerControl.selectAudio(index); showPlayerControls()
+                            } label: {
+                                if track.enabled { Label(track.name, systemImage: "checkmark") }
+                                else { Text(track.name) }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "speaker.wave.2").foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                    }
+                }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea(edges: .horizontal)
+        .padding(.horizontal, 20).padding(.vertical, 10)
+        .background(LinearGradient(colors: [.clear, .black.opacity(0.65)],
+                                   startPoint: .top, endPoint: .bottom))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
     private func openEpisodeList() {
@@ -1150,42 +1021,6 @@ struct SeriesDetailView: View {
         hideControlsTask?.cancel()
         withAnimation(.easeInOut(duration: 0.2)) { showEpisodeList.toggle() }
         if !showEpisodeList { scheduleHidePlayerControls() }
-    }
-
-    private func playerIcon(_ name: String, size: CGFloat,
-                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: name)
-                .font(.system(size: size, weight: .regular))
-                .foregroundStyle(.white)
-                .frame(width: 40, height: 40)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func playerCircleIcon(_ name: String) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 15, weight: .regular))
-            .foregroundStyle(.white)
-            .frame(width: 34, height: 34)
-            .overlay(Circle().stroke(.white.opacity(0.85), lineWidth: 1.2))
-    }
-
-    private func playerAdjacentIcon(_ name: String, offset: Int) -> some View {
-        let target = adjacentEpisode(offset: offset)
-        return Button {
-            if let target { Task { await play(target) } }
-        } label: {
-            Image(systemName: name)
-                .font(.system(size: 24, weight: .regular))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(target == nil || preparingId != nil)
-        .opacity(target == nil || preparingId != nil ? 0.3 : 1)
     }
 
     private func playerTimeLabel(_ seconds: TimeInterval) -> String {

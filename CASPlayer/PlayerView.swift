@@ -248,19 +248,11 @@ final class ProgressPlayerView: IOSVideoPlayerView {
     var onTime: ((TimeInterval, TimeInterval) -> Void)?
     var onPlaying: ((Bool) -> Void)?
 
-    /// 控件层照 SenPlayer 自绘，KSPlayer 自带顶/底栏与重播钮全部隐藏，
-    /// 只留画面、字幕、加载与 seek 提示。
-    override func customizeUIComponents() {
-        super.customizeUIComponents()
-        topMaskView.isHidden = true
-        bottomMaskView.isHidden = true
-        replayButton.isHidden = true
-    }
+    // 1.02 式：KSPlayer 自带顶/底控件照常显示。
 
     override func player(layer: KSPlayerLayer, state: KSPlayerState) {
         super.player(layer: layer, state: state)
         currentLayer = layer
-        replayButton.isHidden = true
         switch state {
         case .buffering, .bufferFinished, .readyToPlay:
             onPlaying?(true)
