@@ -19,6 +19,7 @@ jobs:
           git clone --depth 1 --branch 2.3.4 https://github.com/kingslay/KSPlayer.git
           git clone --depth 1 --branch 9.0.2 https://github.com/kingslay/FFmpegKit.git
           grep swift-tools-version KSPlayer/Package.swift FFmpegKit/Package.swift
+          python3 casplayer-ios/Scripts/patch-ks.py
 
       - name: Install XcodeGen
         run: brew install xcodegen
