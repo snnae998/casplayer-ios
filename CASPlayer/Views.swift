@@ -432,6 +432,8 @@ struct AuthView: View {
     @State private var verifyURL: URL?
     @State private var status = "点下面按钮开始授权"
     @State private var working = false
+    /// 点过一次即锁定，防重复点生成多条授权；失败/过期才解锁重试。
+    @State private var started = false
 
     var body: some View {
         VStack(spacing: 20) {
@@ -466,11 +468,15 @@ struct AuthView: View {
                 .foregroundStyle(.secondary)
 
             Button(working ? "等待授权中…" : "开始授权") {
+                // 同步上锁：working 在 Task 里才置位，连点会排进多个
+                // startAuth 各申请一条设备码、生成多条授权。
+                guard !started else { return }
+                started = true
                 Task { await startAuth() }
             }
             .buttonStyle(.borderedProminent)
             .tint(.blue)
-            .disabled(working)
+            .disabled(working || started)
         }
         .padding(28)
         .navigationTitle("CASPlayer")
@@ -496,8 +502,10 @@ struct AuthView: View {
             }
             status = "授权码已过期，请重新开始"
             userCode = nil
+            started = false
         } catch {
             status = error.localizedDescription
+            started = false
         }
     }
 }
