@@ -16,8 +16,8 @@ targets:
       path: CASPlayer/Info.plist
       properties:
         CFBundleDisplayName: CASPlayer
-        CFBundleShortVersionString: "1.01-test01"
-        CFBundleVersion: "33"
+        CFBundleShortVersionString: "1.01-test02"
+        CFBundleVersion: "34"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

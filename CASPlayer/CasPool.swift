@@ -126,7 +126,7 @@ actor CasPool {
         if req.value(forHTTPHeaderField: "Accept") == nil {
             req.setValue("application/json", forHTTPHeaderField: "Accept")
         }
-        let (data, resp) = try await send(req, retry403: true)
+        let (data, resp) = try await Net.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let body = String(data: data, encoding: .utf8) ?? ""
         let isJSON = body.trimmingCharacters(in: .whitespaces).hasPrefix("{")
