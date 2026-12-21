@@ -94,7 +94,7 @@ struct PosterCard: View {
                         .padding(6)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .clipShape(RoundedRectangle(cornerRadius: 14))
             Text(item.title)
                 .font(.subheadline.weight(.medium))
                 .lineLimit(2)
@@ -457,7 +457,7 @@ struct CatalogView: View {
                     NavigationLink(destination: SeriesDetailView(item: item)) {
                         VStack(alignment: .leading, spacing: 6) {
                             AdaptiveRemoteImage(url: item.posterURL, aspect: 2.0/3.0)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
                             Text(item.title)
                                 .font(.subheadline.weight(.medium))
                                 .lineLimit(2)
@@ -894,7 +894,7 @@ struct SeriesDetailView: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 11)
                                 .background(ep.id == playingId ? Color.blue.opacity(0.85) : Color.white.opacity(0.08),
-                                            in: RoundedRectangle(cornerRadius: 10))
+                                            in: RoundedRectangle(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
                             .disabled(preparingId != nil)
@@ -954,7 +954,7 @@ struct SeriesDetailView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .background(isCurrent ? Color.blue.opacity(0.85) : Color.white.opacity(0.08),
-                        in: RoundedRectangle(cornerRadius: 10))
+                        in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
         .disabled(preparingId != nil)
@@ -1002,9 +1002,9 @@ struct SeriesDetailView: View {
         ScrollView {
             ZStack(alignment: .top) {
                 immersiveBackdrop(width: width)
-                VStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .center, spacing: 10) {
                 header(width: width)
-                infoBlock.padding(.horizontal, 24).padding(.top, -38)
+                infoBlock.padding(.horizontal, 24).padding(.top, -64)
                 if let errorText {
                     Text(errorText).foregroundStyle(.red)
                         .multilineTextAlignment(.center).padding(.horizontal, 24)
@@ -1027,8 +1027,9 @@ struct SeriesDetailView: View {
                     iconRow
                     if let overview = meta.overview {
                         Text(overviewPrefix + overview)
-                            .font(.subheadline)
-                            .lineSpacing(2)
+                            .font(.system(size: 15))
+                            .foregroundStyle(overviewColor)
+                            .lineSpacing(4)
                             .multilineTextAlignment(.leading)
                             .lineLimit(4)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1064,16 +1065,22 @@ struct SeriesDetailView: View {
 
     private var pageTopColor: Color {
         colorScheme == .dark
-            ? blended(tintColor, toward: .black, 0.72)
-            : blended(tintColor, toward: .white, 0.80)
+            ? blended(tintColor, toward: .black, 0.62)
+            : blended(tintColor, toward: .white, 0.66)
     }
 
     private var pageGradient: LinearGradient {
         let bottom = colorScheme == .dark
-            ? blended(tintColor, toward: .black, 0.88)
-            : blended(tintColor, toward: .white, 0.94)
+            ? blended(tintColor, toward: .black, 0.80)
+            : blended(tintColor, toward: .white, 0.84)
         return LinearGradient(colors: [pageTopColor, bottom],
                               startPoint: .top, endPoint: .bottom)
+    }
+
+    /// 简介文字色：参考图带主色调的灰粉色
+    private var overviewColor: Color {
+        colorScheme == .dark ? Color.secondary
+            : blended(tintColor, toward: .black, 0.42).opacity(0.78)
     }
 
     /// 从海报提取主色：缩到 24x24 后取饱和度加权平均，避免灰蒙蒙。
@@ -1109,12 +1116,12 @@ struct SeriesDetailView: View {
     private func backdropImageHeight(width: CGFloat) -> CGFloat {
         let img = backdropImage ?? posterImage
             ?? ImageDiskCache.memoryImage(meta.posterURL ?? item.posterURL)
-        guard let img, img.size.height > 0 else { return width * 1.10 }
+        guard let img, img.size.height > 0 else { return width * 0.98 }
         let aspect = img.size.width / img.size.height
         if aspect >= 1 {
-            return min(width * 1.25, width / (0.56 * aspect))
+            return min(width * 1.02, width / (0.56 * aspect))
         }
-        return min(width * 1.32, width / aspect)
+        return min(width * 1.02, width / aspect)
     }
 
     /// 沉浸背景：清晰图铺满到顶，图下沿起渐变淡出到页面底色，
@@ -1128,7 +1135,7 @@ struct SeriesDetailView: View {
         let imageBottom = imageHeight / height
         // 多段平滑曲线（smoothstep 近似）淡出：单段线性+中途跳变会在
         // 衔接处留可见分界/色带，参考图是图下部渐渐融入底色无痕
-        let fadeStart = max(imageBottom - 0.36, 0)
+        let fadeStart = max(imageBottom - 0.40, 0)
         func loc(_ f: CGFloat) -> CGFloat { fadeStart + (1 - fadeStart) * f }
         let fadeMask = LinearGradient(stops: [
             .init(color: .white, location: 0),
@@ -1188,10 +1195,10 @@ struct SeriesDetailView: View {
     /// 头图占位：高度与背景清晰图对齐（略收 6pt），标题随即压进
     /// 图下沿渐变区；玻璃按钮浮在图上。
     private func header(width: CGFloat) -> some View {
-        let height = backdropImageHeight(width: width) - 14
+        let height = backdropImageHeight(width: width) - 8
         return ZStack(alignment: .top) {
             Color.clear.frame(width: width, height: height)
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 glassButton("chevron.left") { dismiss() }
                 Spacer()
                 glassButton("magnifyingglass") { showSearch = true }
@@ -1212,15 +1219,14 @@ struct SeriesDetailView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(colorScheme == .dark ? Color.white : Color.black.opacity(0.75))
+                        .frame(width: 42, height: 42)
+                        .background(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.85), in: Circle())
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 54)
+            .padding(.top, 59)
         }
         .frame(width: width, height: height)
     }
@@ -1228,11 +1234,10 @@ struct SeriesDetailView: View {
     private func glassButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 38, height: 38)
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(colorScheme == .dark ? Color.white : Color.black.opacity(0.75))
+                .frame(width: 42, height: 42)
+                .background(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.85), in: Circle())
         }
         .buttonStyle(.plain)
     }
@@ -1259,25 +1264,19 @@ struct SeriesDetailView: View {
     }
 
     private var infoBlock: some View {
-        VStack(spacing: 4) {
-            // 主标题永远是剧名；续播集信息作副标题
+        VStack(spacing: 5) {
+            // 参考图无剧名文字行（美术字在海报上）；海报不一定带字，剧名保留
+            // 集副标题行参考图没有，已去掉，集信息在简介前缀里
             Text(meta.title.isEmpty ? item.title : meta.title)
-                .font(.title2.bold()).multilineTextAlignment(.center)
-            if let target = displayTarget {
-                Text(episodeLine(target))
-                    .font(.subheadline).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(1).truncationMode(.tail)
-                    .minimumScaleFactor(0.85)
-                    .padding(.horizontal, 8)
-            }
+                .font(.system(size: 26, weight: .bold)).multilineTextAlignment(.center)
             if let score = scoreText {
                 HStack(spacing: 4) {
-                    Image(systemName: "star.fill").foregroundStyle(.red)
-                    Text(score).font(.headline)
+                    Image(systemName: "star.fill").font(.system(size: 15)).foregroundStyle(.red)
+                    Text(score).font(.system(size: 17, weight: .semibold))
                 }
+                .padding(.top, 2)
             }
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 if let r = displayTarget?.runtime ?? meta.runtime {
                     Text("\(r)分钟")
                 }
@@ -1302,17 +1301,17 @@ struct SeriesDetailView: View {
                     Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
                 }
             }
-            .font(.subheadline).foregroundStyle(.secondary)
+            .font(.system(size: 15, weight: .medium)).foregroundStyle(.primary.opacity(0.85))
             let genreLine = !meta.genres.isEmpty
                 ? meta.genres.joined(separator: "  ")
                 : (meta.category ?? "")
             if !genreLine.isEmpty {
                 Text(genreLine)
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.system(size: 15)).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
         }
-        .padding(.top, -6)
+        .padding(.top, 0)
     }
 
     private func episodeLine(_ ep: EpisodeEntry) -> String {
@@ -1387,7 +1386,7 @@ struct SeriesDetailView: View {
             if let record, let target, record.current > 10 {
                 return "继续 \(formatTime(record.current))"
             }
-            if let target { return "播放 \(episodeShort(target))" }
+            if target != nil { return "播放" }
             return "播放"
         }()
         return Button {
@@ -1395,13 +1394,13 @@ struct SeriesDetailView: View {
         } label: {
             Label(preparingId != nil ? "准备中…" : label,
                   systemImage: playing != nil ? "speaker.wave.2.fill" : "play.fill")
-                .font(.headline)
+                .font(.system(size: 17, weight: .semibold))
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+                .frame(height: 56)
                 .background(Color.white, in: Capsule())
                 .foregroundStyle(.black)
-                .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
-                .padding(.horizontal, 28)
+                .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                .padding(.horizontal, 32)
         }
         .buttonStyle(.plain)
         .disabled(preparingId != nil || target == nil || playing != nil)
@@ -1411,29 +1410,23 @@ struct SeriesDetailView: View {
 
     /// 图标排：只放有真实功能的（已看勾选、收藏）。
     private var iconRow: some View {
-        HStack(spacing: 40) {
+        HStack(spacing: 52) {
             Button {
                 if let target = displayTarget {
                     watchedIds = WatchedStore.toggle(seriesKey: seriesKey, entryId: target.id)
                 }
             } label: {
-                VStack(spacing: 4) {
-                    Image(systemName: isTargetWatched ? "checkmark.circle.fill" : "checkmark.circle")
-                        .font(.title2)
-                        .foregroundStyle(isTargetWatched ? Color.blue : Color.secondary)
-                    Text("已看").font(.caption2).foregroundStyle(.secondary)
-                }
+                Image(systemName: isTargetWatched ? "checkmark.circle.fill" : "checkmark.circle")
+                    .font(.system(size: 25, weight: .light))
+                    .foregroundStyle(isTargetWatched ? Color.blue : Color.secondary)
             }
             .buttonStyle(.plain)
             Button {
                 isFavorite = FavoritesStore.toggle(item)
             } label: {
-                VStack(spacing: 4) {
-                    Image(systemName: isFavorite ? "heart.fill" : "heart")
-                        .font(.title2)
-                        .foregroundStyle(isFavorite ? Color.red : Color.secondary)
-                    Text("收藏").font(.caption2).foregroundStyle(.secondary)
-                }
+                Image(systemName: isFavorite ? "heart.fill" : "heart")
+                    .font(.system(size: 25, weight: .light))
+                    .foregroundStyle(isFavorite ? Color.red : Color.secondary)
             }
             .buttonStyle(.plain)
         }
@@ -1477,7 +1470,7 @@ struct SeriesDetailView: View {
         let season = effectiveSeason
         let groups = episodeGroups.filter { ($0.first?.season ?? 1) == season }
         return ScrollViewReader { proxy in
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 18) {
                     Menu {
                         Picker("选择季", selection: Binding(
@@ -1490,7 +1483,7 @@ struct SeriesDetailView: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Text("第 \(season) 季").font(.title3.weight(.medium))
+                            Text("第 \(season) 季").font(.system(size: 20, weight: .medium))
                             Image(systemName: "chevron.down")
                                 .font(.subheadline.weight(.semibold))
                         }
@@ -1525,7 +1518,7 @@ struct SeriesDetailView: View {
                             onSelect: { group in pendingPlayGroup = group }
                         )
                     } label: {
-                        Text("更多").font(.subheadline).foregroundStyle(.secondary)
+                        Text("更多").font(.system(size: 15)).foregroundStyle(.secondary)
                             .contentShape(Rectangle())
                             .padding(.vertical, 4)
                     }
@@ -1554,7 +1547,7 @@ struct SeriesDetailView: View {
                     }
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 10) {
+                    LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(groups, id: \.first!.id) { group in
                             episodeCard(group)
                                 .id(group.first!.id)
@@ -1584,11 +1577,12 @@ struct SeriesDetailView: View {
             }
         } label: {
             Text(ep.episode.map(String.init) ?? "·")
-                .font(.subheadline.weight(isCurrent ? .bold : .regular))
-                .foregroundStyle(isCurrent ? Color.white : Color.primary)
-                .frame(minWidth: 34, minHeight: 34)
-                .background(isCurrent ? Color.blue : Color.secondary.opacity(0.15),
+                .font(.system(size: 15, weight: isCurrent ? .semibold : .regular))
+                .foregroundStyle(isCurrent ? Color.black : Color.primary.opacity(0.8))
+                .frame(minWidth: 35, minHeight: 35)
+                .background(isCurrent ? Color.white : Color.secondary.opacity(0.16),
                             in: Circle())
+                .shadow(color: .black.opacity(isCurrent ? 0.10 : 0), radius: 3, y: 1)
         }
         .buttonStyle(.plain)
             }
@@ -1631,7 +1625,7 @@ struct SeriesDetailView: View {
                 ZStack(alignment: .bottomLeading) {
                     AdaptiveRemoteImage(url: still, aspect: 16.0/9.0,
                                         placeholderIcon: "play.rectangle", fill: true)
-                    .frame(width: 220, height: 124)
+                    .frame(width: 205, height: 115)
                     if group.contains(where: { $0.id == playingId }) {
                         Image(systemName: "speaker.wave.2.fill")
                             .foregroundStyle(.white).padding(6)
@@ -1645,20 +1639,21 @@ struct SeriesDetailView: View {
                             .padding(6)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(RoundedRectangle(cornerRadius: 14))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10)
+                    RoundedRectangle(cornerRadius: 14)
                         .stroke(isCurrent ? Color.blue : Color.clear, lineWidth: 2.5)
                 )
                 Text(cardTitle(ep))
-                    .font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                    .font(.system(size: 15, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
                 if let overview = ep.overview {
-                    Text(overview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(overview).font(.system(size: 13)).foregroundStyle(.secondary)
+                        .lineSpacing(2).lineLimit(2)
                 }
                 Text(group.map(\.label).filter { !$0.isEmpty }.joined(separator: " / "))
-                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
             }
-            .frame(width: 220, alignment: .leading)
+            .frame(width: 205, alignment: .leading)
         }
         .buttonStyle(.plain)
         .disabled(preparingId != nil)
