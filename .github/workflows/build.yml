@@ -51,17 +51,30 @@ jobs:
           if otool -L "$APP/CASPlayer" | grep -E "libmpv|libdovi"; then
             echo "ERROR: main binary still links mpv chain"; exit 1
           fi
-          # mpv 库链框架手动拷入（不链接、dlopen 懒加载）
+          # mpv 库链框架手动拷入（不链接、dlopen 懒加载）。
+          # 必须精确取真机切片 ios-arm64：*ios-arm64* 会先匹配到
+          # ios-arm64_x86_64-simulator 模拟器切片，真机 dlopen 必失败
+          # （1.04 构建44 选 mpv 播不了就是这个原因）。
           mkdir -p "$APP/Frameworks"
           for fw in libmpv libdovi libplacebo libdav1d libcrypto libssl libopus; do
             if [ ! -d "$APP/Frameworks/$fw.framework" ]; then
-              SRC=$(find ../FFmpegKit/Sources/$fw.xcframework -type d -path "*ios-arm64*/$fw.framework" | head -1)
+              SRC="../FFmpegKit/Sources/$fw.xcframework/ios-arm64/$fw.framework"
               echo "embed补齐 $fw <- $SRC"
-              test -n "$SRC"
+              test -d "$SRC"
               cp -R "$SRC" "$APP/Frameworks/"
             fi
           done
           ls "$APP/Frameworks"
+          # 校验拷入的 libmpv 是真机 arm64 切片（platform IOS，不是模拟器）
+          echo "--- libmpv arch/platform check ---"
+          lipo -info "$APP/Frameworks/libmpv.framework/libmpv"
+          vtool -show-build "$APP/Frameworks/libmpv.framework/libmpv" | head -5
+          if lipo -info "$APP/Frameworks/libmpv.framework/libmpv" | grep -q x86_64; then
+            echo "ERROR: libmpv is simulator slice"; exit 1
+          fi
+          if ! vtool -show-build "$APP/Frameworks/libmpv.framework/libmpv" | grep -q "platform IOS$"; then
+            echo "ERROR: libmpv platform is not IOS device"; exit 1
+          fi
           # FFmpegKit 9 框架 Info.plist MinimumOSVersion 写成 100，改回 15.0
           for plist in "$APP"/Frameworks/*.framework/Info.plist; do
             /usr/libexec/PlistBuddy -c "Set :MinimumOSVersion 15.0" "$plist" 2>/dev/null || true
