@@ -1,5 +1,5 @@
 import pathlib, re
-root = pathlib.Path("../KSPlayer/Sources/KSPlayer")
+root = pathlib.Path("KSPlayer/Sources/KSPlayer")
 def edit(rel, pairs):
     p = root / rel; s = p.read_text()
     for a, b in pairs: s = s.replace(a, b)
