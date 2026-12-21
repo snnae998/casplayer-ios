@@ -16,9 +16,8 @@ jobs:
       - name: Fetch KSPlayer + FFmpegKit (tools downgrade)
         run: |
           cd ..
-          git clone --depth 1 --branch 5.6.2 https://github.com/kingslay/KSPlayer.git
+          git clone --depth 1 --branch 2.3.4 https://github.com/kingslay/KSPlayer.git
           git clone --depth 1 --branch 9.0.2 https://github.com/kingslay/FFmpegKit.git
-          sed -i '' 's/swift-tools-version:6.2/swift-tools-version:6.1/' KSPlayer/Package.swift
           grep swift-tools-version KSPlayer/Package.swift FFmpegKit/Package.swift
 
       - name: Install XcodeGen

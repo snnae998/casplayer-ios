@@ -12,8 +12,6 @@ targets:
     dependencies:
       - package: KSPlayer
         product: KSPlayer
-      - package: KSPlayer
-        product: KSPlayerUI
       - package: FFmpegKit
         product: libmpv
     info:
