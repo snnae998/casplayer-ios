@@ -1002,9 +1002,9 @@ struct SeriesDetailView: View {
         ScrollView {
             ZStack(alignment: .top) {
                 immersiveBackdrop(width: width)
-                VStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .center, spacing: 8) {
                 header(width: width)
-                infoBlock.padding(.horizontal, 24).padding(.top, -30)
+                infoBlock.padding(.horizontal, 24).padding(.top, -38)
                 if let errorText {
                     Text(errorText).foregroundStyle(.red)
                         .multilineTextAlignment(.center).padding(.horizontal, 24)
@@ -1028,6 +1028,7 @@ struct SeriesDetailView: View {
                     if let overview = meta.overview {
                         Text(overviewPrefix + overview)
                             .font(.subheadline)
+                            .lineSpacing(2)
                             .multilineTextAlignment(.leading)
                             .lineLimit(4)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1036,7 +1037,7 @@ struct SeriesDetailView: View {
                     episodeSections
                 }
                 }
-                .padding(.bottom, 90)
+                .padding(.bottom, 36)
             }
         }
         .background(pageGradient.ignoresSafeArea())
@@ -1125,18 +1126,31 @@ struct SeriesDetailView: View {
         // 不是硬边切断，也不是图外大片渐变空区；标题紧跟图下沿
         let height = imageHeight + 36
         let imageBottom = imageHeight / height
+        // 多段平滑曲线（smoothstep 近似）淡出：单段线性+中途跳变会在
+        // 衔接处留可见分界/色带，参考图是图下部渐渐融入底色无痕
+        let fadeStart = max(imageBottom - 0.36, 0)
+        func loc(_ f: CGFloat) -> CGFloat { fadeStart + (1 - fadeStart) * f }
         let fadeMask = LinearGradient(stops: [
             .init(color: .white, location: 0),
-            .init(color: .white, location: max(imageBottom - 0.30, 0)),
-            .init(color: .white.opacity(0.45), location: min(imageBottom + 0.02, 1)),
+            .init(color: .white, location: fadeStart),
+            .init(color: .white.opacity(0.94), location: loc(0.18)),
+            .init(color: .white.opacity(0.82), location: loc(0.36)),
+            .init(color: .white.opacity(0.64), location: loc(0.52)),
+            .init(color: .white.opacity(0.42), location: loc(0.68)),
+            .init(color: .white.opacity(0.22), location: loc(0.82)),
+            .init(color: .white.opacity(0.08), location: loc(0.93)),
             .init(color: .clear, location: 1.0),
         ], startPoint: .top, endPoint: .bottom)
-        // 渐变区再叠一层向底色过渡，保证标题文字可读（深/浅色都成立）
+        // scrim 与页面主色底色同色、多段平滑增浓，衔接处无色差无硬线
         let scrim = LinearGradient(stops: [
             .init(color: .clear, location: 0),
-            .init(color: .clear, location: max(imageBottom - 0.32, 0)),
-            .init(color: pageTopColor.opacity(0.65),
-                  location: min(imageBottom + 0.02, 1)),
+            .init(color: .clear, location: fadeStart),
+            .init(color: pageTopColor.opacity(0.10), location: loc(0.20)),
+            .init(color: pageTopColor.opacity(0.26), location: loc(0.38)),
+            .init(color: pageTopColor.opacity(0.46), location: loc(0.54)),
+            .init(color: pageTopColor.opacity(0.68), location: loc(0.70)),
+            .init(color: pageTopColor.opacity(0.86), location: loc(0.84)),
+            .init(color: pageTopColor.opacity(0.96), location: loc(0.94)),
             .init(color: pageTopColor, location: 1.0),
         ], startPoint: .top, endPoint: .bottom)
         return ZStack(alignment: .top) {
@@ -1147,27 +1161,27 @@ struct SeriesDetailView: View {
             .blur(radius: 22)
             .clipped()
             .overlay(Color.black.opacity(0.25))
-            .mask(fadeMask)
             // 清晰层铺满大图框（fill）：图本身占满约半屏，
             // 高度已按比例封顶保人脸，渐变只在下沿淡出
             if let backdropImage {
                 Image(uiImage: backdropImage)
                     .resizable().scaledToFill()
-                    .frame(width: width, height: imageHeight, alignment: .top)
+                    .frame(width: width, height: height, alignment: .top)
                     .clipped()
-                    .mask(fadeMask)
                     .transition(.opacity)
             } else {
                 CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
                     image.resizable().scaledToFill()
                 } placeholder: { Color.clear }
-                .frame(width: width, height: imageHeight, alignment: .top)
+                .frame(width: width, height: height, alignment: .top)
                 .clipped()
-                .mask(fadeMask)
             }
-            scrim.frame(width: width, height: height)
         }
+        // 遮罩只加在整个背景容器上：各层高度一致、淡出曲线对齐，
+        // 不再因层高不同在图下沿留硬线/色带；scrim 叠在遮罩之上同色收尾
         .frame(width: width, height: height)
+        .mask(fadeMask)
+        .overlay(scrim.frame(width: width, height: height))
         .animation(.easeInOut(duration: 0.35), value: imageHeight)
     }
 
@@ -1245,7 +1259,7 @@ struct SeriesDetailView: View {
     }
 
     private var infoBlock: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 4) {
             // 主标题永远是剧名；续播集信息作副标题
             Text(meta.title.isEmpty ? item.title : meta.title)
                 .font(.title2.bold()).multilineTextAlignment(.center)
@@ -1383,7 +1397,7 @@ struct SeriesDetailView: View {
                   systemImage: playing != nil ? "speaker.wave.2.fill" : "play.fill")
                 .font(.headline)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 15)
+                .padding(.vertical, 12)
                 .background(Color.white, in: Capsule())
                 .foregroundStyle(.black)
                 .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
@@ -1397,7 +1411,7 @@ struct SeriesDetailView: View {
 
     /// 图标排：只放有真实功能的（已看勾选、收藏）。
     private var iconRow: some View {
-        HStack(spacing: 34) {
+        HStack(spacing: 40) {
             Button {
                 if let target = displayTarget {
                     watchedIds = WatchedStore.toggle(seriesKey: seriesKey, entryId: target.id)
@@ -1463,7 +1477,7 @@ struct SeriesDetailView: View {
         let season = effectiveSeason
         let groups = episodeGroups.filter { ($0.first?.season ?? 1) == season }
         return ScrollViewReader { proxy in
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 18) {
                     Menu {
                         Picker("选择季", selection: Binding(
@@ -1521,7 +1535,7 @@ struct SeriesDetailView: View {
                 // 集数数字条：横向滚动，选中集高亮；点数字只定位到该集卡片，不播放
                 ScrollViewReader { numProxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 10) {
+                        LazyHStack(spacing: 8) {
                             ForEach(groups, id: \.first!.id) { group in
                                 episodeNumberChip(group, proxy: proxy)
                                     .id("num-\(group.first!.id)")
@@ -1540,7 +1554,7 @@ struct SeriesDetailView: View {
                     }
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 14) {
+                    LazyHStack(alignment: .top, spacing: 10) {
                         ForEach(groups, id: \.first!.id) { group in
                             episodeCard(group)
                                 .id(group.first!.id)
@@ -1572,7 +1586,7 @@ struct SeriesDetailView: View {
             Text(ep.episode.map(String.init) ?? "·")
                 .font(.subheadline.weight(isCurrent ? .bold : .regular))
                 .foregroundStyle(isCurrent ? Color.white : Color.primary)
-                .frame(minWidth: 38, minHeight: 38)
+                .frame(minWidth: 34, minHeight: 34)
                 .background(isCurrent ? Color.blue : Color.secondary.opacity(0.15),
                             in: Circle())
         }
@@ -1613,7 +1627,7 @@ struct SeriesDetailView: View {
             selectedGroupId = group.first?.id
             chooseSource(group)
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 ZStack(alignment: .bottomLeading) {
                     AdaptiveRemoteImage(url: still, aspect: 16.0/9.0,
                                         placeholderIcon: "play.rectangle", fill: true)
