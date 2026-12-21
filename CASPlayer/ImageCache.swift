@@ -137,50 +137,45 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
     }
 }
 
-/// 自适应远程图：容器比例固定，图片比例不匹配时不硬裁主体——
-/// 底层同图放大模糊填充，前景完整显示（fit）居中。
-/// 海报卡用 2/3、剧照/选集缩略图用 16/9。
+/// 自适应远程图：容器比例固定（Color.clear + aspectRatio 定框，
+/// 不用 GeometryReader——它在横向滚动卡片里尺寸算不准，
+/// 图只占中间一小块，test10 集卡片缩略图就是这么没铺满的）。
+/// fill=true 铺满容器裁切（集卡片缩略图）；默认 fit+模糊填充保人脸。
 struct AdaptiveRemoteImage: View {
     let url: URL?
     var aspect: CGFloat
     var placeholderIcon: String = "film"
-    /// fill=true：铺满容器（集卡片缩略图，参考图式），主体靠上居中裁切；
-    /// 默认 fit+模糊填充（海报卡，人脸完整不裁）。
     var fill: Bool = false
 
     var body: some View {
-        GeometryReader { geo in
-            if fill {
-                CachedAsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Color.secondary.opacity(0.15)
-                        .overlay(Image(systemName: placeholderIcon).foregroundStyle(.secondary))
+        Color.clear
+            .aspectRatio(aspect, contentMode: .fit)
+            .overlay {
+                if fill {
+                    CachedAsyncImage(url: url) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Color.secondary.opacity(0.15)
+                            .overlay(Image(systemName: placeholderIcon)
+                                .foregroundStyle(.secondary))
+                    }
+                } else {
+                    ZStack {
+                        CachedAsyncImage(url: url) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            Color.secondary.opacity(0.15)
+                        }
+                        .blur(radius: 14)
+                        CachedAsyncImage(url: url) { image in
+                            image.resizable().scaledToFit()
+                        } placeholder: {
+                            Image(systemName: placeholderIcon)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-                .clipped()
-            } else {
-            ZStack {
-                CachedAsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Color.secondary.opacity(0.15)
-                }
-                .frame(width: geo.size.width, height: geo.size.height)
-                .blur(radius: 14)
-                .clipped()
-                CachedAsyncImage(url: url) { image in
-                    image.resizable().scaledToFit()
-                } placeholder: {
-                    Image(systemName: placeholderIcon)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(width: geo.size.width, height: geo.size.height)
             }
-            .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
-            }
-        }
-        .aspectRatio(aspect, contentMode: .fit)
     }
 }
