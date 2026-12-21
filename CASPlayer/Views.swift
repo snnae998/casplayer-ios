@@ -2151,11 +2151,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             Color.clear.frame(height: 0).scrollOffsetMarker
-            VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("CAS Player · 播放设置与管理")
-                        .font(.system(size: 13)).foregroundStyle(.secondary)
-                }
+            VStack(alignment: .leading, spacing: 26) {
                 poolCard
 
                 section("天翼云盘", footer: sweepStatus.isEmpty
@@ -2260,10 +2256,10 @@ struct SettingsView: View {
                     Button(role: .destructive) { confirmClearCache = true } label: {
                         HStack(spacing: 12) {
                             icon("trash", .red)
-                            Text("清除图片缓存").font(.system(size: 15)).foregroundColor(.red)
+                            Text("清除图片缓存").font(.system(size: 16)).foregroundColor(.red)
                             Spacer()
                         }
-                        .padding(.horizontal, 16).padding(.vertical, 11)
+                        .padding(.horizontal, 14).padding(.vertical, 12)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -2289,9 +2285,9 @@ struct SettingsView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
-        .scrollTopBar("设置")
-        .background(Color(uiColor: .systemBackground))
+        .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
         .onAppear {
             Task {
@@ -2322,43 +2318,22 @@ struct SettingsView: View {
         NavigationLink {
             PoolAccountView(state: state)
         } label: {
-            HStack(spacing: 14) {
-                Image(systemName: "person")
-                    .font(.system(size: 22, weight: .light))
-                    .foregroundStyle(.primary)
-                    .frame(width: 48, height: 48)
-                    .background(Color.secondary.opacity(0.08), in: Circle())
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("片池账号")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.primary)
-                    Text(poolSubtitle)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    HStack(spacing: 4) {
-                        Circle().fill(state.authorized ? Color.green : Color.secondary)
-                            .frame(width: 6, height: 6)
-                        Text(state.authorized ? "已授权" : "未登录")
-                    }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(state.authorized ? Color(red:0.1,green:0.6,blue:0.3) : Color.secondary)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background((state.authorized ? Color.green : Color.secondary).opacity(0.12),
-                                    in: Capsule())
-                }
-                Spacer()
-                HStack(spacing: 3) {
-                    Text(state.authorized ? "管理" : "登录")
-                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-                }
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                icon("person.fill", .orange)
+                Text("片池账号")
+                    .font(.system(size: 16))
+                    .foregroundColor(Color(uiColor: .label))
+                Spacer(minLength: 8)
+                Text(state.authorized ? "已授权" : "未登录")
+                    .font(.system(size: 15))
+                    .foregroundColor(Color(uiColor: .secondaryLabel))
+                chevron
             }
-            .padding(14)
-            .background(Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12)
-                .stroke(Color(uiColor: .separator).opacity(0.5), lineWidth: 0.5))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.plain)
     }
@@ -2381,9 +2356,8 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
                 .padding(.leading, 4)
             VStack(spacing: 0) { content() }
-                .background(Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color(uiColor: .separator).opacity(0.5), lineWidth: 0.5))
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 16))
             if let footer {
                 Text(footer)
                     .font(.system(size: 12))
@@ -2394,7 +2368,7 @@ struct SettingsView: View {
     }
 
     private var divider: some View {
-        Divider().padding(.leading, 56)
+        Divider().padding(.leading, 60)
     }
 
     private var chevron: some View {
@@ -2403,13 +2377,13 @@ struct SettingsView: View {
             .foregroundStyle(Color(uiColor: .tertiaryLabel))
     }
 
-    /// 彩色浅底圆图标（严格按目标图配色）。
+    /// 彩色圆角方图标（照 SenPlayer 设置页）。
     private func icon(_ name: String, _ color: Color) -> some View {
         Image(systemName: name)
-            .font(.system(size: 12, weight: .regular))
-            .foregroundStyle(color)
-            .frame(width: 28, height: 28)
-            .background(color.opacity(0.10), in: Circle())
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(.white)
+            .frame(width: 34, height: 34)
+            .background(color, in: RoundedRectangle(cornerRadius: 9))
     }
 
     private func navRow(_ iconName: String, _ color: Color, _ title: String, _ value: String,
@@ -2417,7 +2391,7 @@ struct SettingsView: View {
         HStack(spacing: 12) {
             icon(iconName, color)
             Text(title)
-                .font(.system(size: 15))
+                .font(.system(size: 16))
                 .foregroundColor(Color(uiColor: .label))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
@@ -2439,20 +2413,20 @@ struct SettingsView: View {
             }
             chevron
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .contentShape(Rectangle())
     }
 
     private func infoRow(_ iconName: String, _ color: Color, _ title: String, _ value: String) -> some View {
         HStack(spacing: 12) {
             icon(iconName, color)
-            Text(title).font(.system(size: 15))
+            Text(title).font(.system(size: 16))
             Spacer()
-            Text(value).font(.system(size: 14)).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 15)).foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 
     private func toggleRow(_ iconName: String, _ color: Color, _ title: String,
@@ -2460,12 +2434,12 @@ struct SettingsView: View {
         Toggle(isOn: binding) {
             HStack(spacing: 12) {
                 icon(iconName, color)
-                Text(title).font(.system(size: 15))
+                Text(title).font(.system(size: 16))
             }
         }
         .tint(.green)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 }
 
