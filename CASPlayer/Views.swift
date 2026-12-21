@@ -56,14 +56,12 @@ extension View {
     }
 }
 
-/// SenPlayer 式设置偏好：外观/跳过片头片尾/倍速/定时关闭，全部真实生效。
+/// SenPlayer 式设置偏好：外观/倍速/定时关闭，全部真实生效。
 enum PlaybackPrefs {
     static var appearance: String { UserDefaults.standard.string(forKey: "appearance_mode") ?? "system" }
     static func appearanceLabel(_ v: String) -> String {
         v == "light" ? "浅色" : (v == "dark" ? "深色" : "跟随系统")
     }
-    static var skipIntro: Int { UserDefaults.standard.integer(forKey: "skip_intro_seconds") }
-    static var skipOutro: Int { UserDefaults.standard.integer(forKey: "skip_outro_seconds") }
     static var defaultRate: Double {
         let v = UserDefaults.standard.double(forKey: "default_rate"); return v > 0 ? v : 1.0
     }
@@ -74,7 +72,6 @@ enum PlaybackPrefs {
     static func rateLabel(_ v: Double) -> String {
         v == 1 ? "1.0x" : String(format: "%.2gx", v)
     }
-    static func secondsLabel(_ v: Int) -> String { v <= 0 ? "关闭" : "\(v) 秒" }
     static func sleepLabel(_ v: Int) -> String { v <= 0 ? "关闭" : "\(v) 分钟" }
 }
 
@@ -756,8 +753,7 @@ struct SeriesDetailView: View {
     /// 浮层按键（上一集/下一集/选集/关闭）随控制栏显隐：播放几秒自动全隐，点画面唤出/收起。
     @State private var playerControlsVisible = true
     @State private var hideControlsTask: Task<Void, Never>?
-    /// 跳过片尾只触发一次/集；定时关闭任务（开播起算，自动下一集不重置）。
-    @State private var outroTriggeredId: Int?
+    /// 定时关闭任务（开播起算，自动下一集不重置）。
     @State private var sleepTask: Task<Void, Never>?
 
     private func showPlayerControls() {
@@ -800,7 +796,6 @@ struct SeriesDetailView: View {
                 }
             }
             sleepTask?.cancel(); sleepTask = nil
-            outroTriggeredId = nil
             playURL = nil
             playerNotice = nil
             showEpisodeList = false
@@ -817,14 +812,6 @@ struct SeriesDetailView: View {
                                    if let playingId {
                                        ProgressStore.save(seriesKey: seriesKey, entryId: playingId,
                                                           current: current, total: total)
-                                   }
-                                   // 跳过片尾：剩设定秒数自动下一集/退出，只触发一次
-                                   let outro = PlaybackPrefs.skipOutro
-                                   if outro > 0, total > 60, current > 30,
-                                      total - current <= Double(outro),
-                                      outroTriggeredId != playingId {
-                                       outroTriggeredId = playingId
-                                       playNextIfEnabled()
                                    }
                                },
                                onEnded: { playNextIfEnabled() },
@@ -1969,10 +1956,6 @@ struct SeriesDetailView: View {
             // 播完/切集/退出都不立即删，超过保留时长没播才过期清理。
             let record = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)
             startTime = resumeAt ?? ((record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0)
-            // 跳过片头：起播位置在片头内则直接从片头后开始（续播已过片头不动）
-            let intro = PlaybackPrefs.skipIntro
-            if intro > 0, startTime < Double(intro) { startTime = Double(intro) }
-            outroTriggeredId = nil
             playURL = restored.url
             playingEntry = ep
             playingFile = restored
@@ -2139,8 +2122,6 @@ struct SettingsView: View {
     @AppStorage("recycle_interval_minutes") private var recycleIntervalMinutes = 0
     @AppStorage("backdrop_source") private var backdropSource = "poster"
     @AppStorage("appearance_mode") private var appearanceMode = "system"
-    @AppStorage("skip_intro_seconds") private var skipIntro = 0
-    @AppStorage("skip_outro_seconds") private var skipOutro = 0
     @AppStorage("default_rate") private var defaultRate = 1.0
     @AppStorage("long_press_rate") private var longPressRate = 2.0
     @AppStorage("sleep_timer_minutes") private var sleepMinutes = 0
@@ -2213,14 +2194,6 @@ struct SettingsView: View {
                     toggleRow("forward.end.fill", .green, "自动播放下一集", $autoNext)
                     divider
                     toggleRow("captions.bubble.fill", .orange, "字幕默认开启", $subtitleDefault)
-                    divider
-                    NavigationLink {
-                        SkipEditView(skipIntro: $skipIntro, skipOutro: $skipOutro)
-                    } label: {
-                        navRow("play.fill", .red, "跳过片头片尾",
-                               "片头\(PlaybackPrefs.secondsLabel(skipIntro)) · 片尾\(PlaybackPrefs.secondsLabel(skipOutro))")
-                    }
-                    .buttonStyle(.plain)
                     divider
                     NavigationLink {
                         RateEditView(defaultRate: $defaultRate, longPressRate: $longPressRate)
@@ -2852,45 +2825,6 @@ struct AppearanceEditView: View {
         }
         .navigationTitle("外观主题")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// 跳过片头片尾二级页：秒数选择，0=关闭。
-struct SkipEditView: View {
-    @Binding var skipIntro: Int
-    @Binding var skipOutro: Int
-    private let options = [0, 30, 60, 90, 120, 180]
-    var body: some View {
-        Form {
-            Section {
-                ForEach(options, id: \.self) { v in
-                    pickRow(PlaybackPrefs.secondsLabel(v), selected: skipIntro == v) { skipIntro = v }
-                }
-            } header: { Text("跳过片头") } footer: {
-                Text("起播位置在片头内时直接从片头后开始；续播已过片头不动。")
-            }
-            Section {
-                ForEach(options, id: \.self) { v in
-                    pickRow(PlaybackPrefs.secondsLabel(v), selected: skipOutro == v) { skipOutro = v }
-                }
-            } header: { Text("跳过片尾") } footer: {
-                Text("剩设定秒数自动播放下一集（或退出），每集只触发一次。")
-            }
-        }
-        .navigationTitle("跳过片头片尾")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-    private func pickRow(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(label).foregroundColor(Color(uiColor: .label))
-                Spacer()
-                if selected {
-                    Image(systemName: "checkmark").foregroundColor(.blue)
-                        .font(.body.weight(.semibold))
-                }
-            }
-        }
     }
 }
 
