@@ -1546,17 +1546,28 @@ struct SeriesDetailView: View {
                         }
                     }
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 12) {
-                        ForEach(groups, id: \.first!.id) { group in
-                            episodeCard(group)
-                                .id(group.first!.id)
+                // 集卡片独立 ScrollViewReader：点数字改 cardAnchorId，
+                // 这里 onChange 直接驱动缩略图横向滚动定位居中，
+                // 不依赖外层竖向滚动的 proxy（嵌套滚动下不保证命中横向）
+                ScrollViewReader { cardProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 12) {
+                            ForEach(groups, id: \.first!.id) { group in
+                                episodeCard(group)
+                                    .id(group.first!.id)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                    .onChange(of: cardAnchorId) { anchor in
+                        guard let anchor else { return }
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            cardProxy.scrollTo(anchor, anchor: .center)
                         }
                     }
-                    .padding(.horizontal, 16)
+                    .onAppear { scrollToCurrent(cardProxy, season: season, groups: groups) }
                 }
                 .id(season)
-                .onAppear { scrollToCurrent(proxy, season: season, groups: groups) }
                 // 选中变化不走重试滚动：点数字时已直接定位，避免与手动滑动打架
             }
         }
@@ -1568,13 +1579,11 @@ struct SeriesDetailView: View {
         return Button {
             // 点数字 = 定位到该集：选中高亮 + 集卡片横向滚动到该集；
             // 不播放、不弹来源选择，播放由白色播放键/点集卡片触发
+            // 数字高亮与下方缩略图同步：selectedGroupId 驱动数字/卡片高亮，
+            // cardAnchorId 驱动集卡片滚动定位居中（见卡片区 onChange）
             selectedGroupId = group.first?.id
-            cardAnchorId = group.first?.id
-            if let id = group.first?.id {
-                withAnimation(.easeInOut(duration: 0.35)) {
-                    proxy.scrollTo(id, anchor: .center)
-                }
-            }
+            cardAnchorId = nil
+            DispatchQueue.main.async { cardAnchorId = group.first?.id }
         } label: {
             Text(ep.episode.map(String.init) ?? "·")
                 .font(.system(size: 15, weight: isCurrent ? .semibold : .regular))
@@ -1594,10 +1603,8 @@ struct SeriesDetailView: View {
             ?? groups.firstIndex { $0.first?.id == scrollTargetGroupId } ?? 0
         let targetIdx = min(max(currentIdx + direction * 2, 0), groups.count - 1)
         guard let targetId = groups[targetIdx].first?.id else { return }
-        cardAnchorId = targetId
-        withAnimation(.easeInOut(duration: 0.35)) {
-            proxy.scrollTo(targetId, anchor: .leading)
-        }
+        cardAnchorId = nil
+        DispatchQueue.main.async { cardAnchorId = targetId }
     }
 
     private func scrollToCurrent(_ proxy: ScrollViewProxy, season: Int, groups: [[EpisodeEntry]]) {
