@@ -13,7 +13,7 @@ targets:
       - package: KSPlayer
         product: KSPlayer
       - package: MPVKit
-        product: MPVKit
+        product: MPVKit-GPL
     info:
       path: CASPlayer/Info.plist
       properties:
