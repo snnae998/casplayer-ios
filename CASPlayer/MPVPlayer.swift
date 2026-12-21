@@ -64,7 +64,7 @@ private final class MPVLib {
     let free: FreeFn
     typealias CommandFn = @convention(c) (Handle, UnsafePointer<UnsafePointer<CChar>?>) -> Int32
     let command: CommandFn
-    typealias WaitEventFn = @convention(c) (Handle, Double) -> UnsafePointer<MPVEvent>?
+    typealias WaitEventFn = @convention(c) (Handle, Double) -> UnsafeRawPointer?
     let waitEvent: WaitEventFn
     typealias TerminateDestroyFn = @convention(c) (Handle) -> Void
     let terminateDestroy: TerminateDestroyFn
@@ -336,7 +336,8 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
         queue.async { [weak self] in
             guard let self, let mpv = self.mpv, let api = self.api, !self.destroyed else { return }
             while true {
-                guard let event = api.waitEvent(mpv, 0) else { break }
+                guard let rawEvent = api.waitEvent(mpv, 0) else { break }
+                let event = rawEvent.bindMemory(to: MPVEvent.self, capacity: 1)
                 let id = event.pointee.eventId
                 if id == MPVConst.eventNone { break }
                 switch id {
