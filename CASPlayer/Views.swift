@@ -2236,7 +2236,7 @@ struct SeriesDetailView: View {
         }
     }
 
-    /// 四个播放器原厂图标（裁自用户截图、去背景文字，嵌入 Assets ext-*）。
+    /// 四个播放器原厂高清图标（用户提供原图，嵌入 Assets ext-*）。
     private func externalPlayerIcon(_ id: String) -> some View {
         Image("ext-\(id)")
             .resizable()
