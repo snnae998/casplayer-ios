@@ -2,14 +2,14 @@ import Foundation
 import SwiftUI
 import UIKit
 
-/// 播放诊断记录（1.06(13) 新增，用户同意）：AV 起播全链留痕——
+/// 播放诊断记录（1.06(13) 新增，用户同意）：播放全链三内核留痕——起播/探测/取链、断流/重连/看门狗、PiP 进出与控件、seek/倍速、切集/连播、回退切换、错误码。
 /// 容器/编码探测、本地 HLS 服务请求响应、AVPlayerItem 状态与错误、
 /// 回退触发点。设置→播放诊断日志可查看/复制/导出，用户截图或粘贴
 /// 即可定位。绝不记令牌与直链完整地址：URL 一律打码到域名+扩展名。
 enum PlaybackDiagnostics {
     private static let lock = NSLock()
     private static var lines: [String] = loadFromDisk()
-    private static let maxLines = 600
+    private static let maxLines = 2000
 
     private static var fileURL: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
