@@ -129,6 +129,13 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         }
         playerView.onPlaying = { [weak self] playing in self?.control?.isPlaying = playing }
 
+        // KSPlayer 自带长按倍速手势（0.5s 触发、写死 2.0、松手恢复它记的
+        // originalPlaybackRate）必须关掉：它与下面我们自己的长按（0.45s 触发）
+        // 同时生效时，我们先把速率写成 2x，它再触发就把 originalPlaybackRate
+        // 记成 2x，松手它恢复「原速」=2x，把我们的恢复覆盖掉，一直卡 2x，
+        // 再长按一次才恢复（iPad iOS 27 真机实证，mpv 无自带手势故正常）。
+        playerView.longPressGesture.isEnabled = false
+
         // 长按倍速（设置页）：按住切长按倍速，松开恢复长按前倍速；与自身手势并行
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.45
@@ -171,7 +178,9 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
             rateBeforeLongPress = control?.rate ?? PlaybackPrefs.defaultRate
             playerView.setRate(Float(PlaybackPrefs.longPressRate))
             longPressWatchdog?.invalidate()
-            longPressWatchdog = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            // common 模式：默认模式在触摸跟踪（UITrackingRunLoopMode）期间不触发，
+            // 看门狗会跟着一起被吞；common 模式跟踪期间也照常轮询。
+            let watchdog = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
                 guard let self, self.longPressActive else { return }
                 let g = self.longPressGesture
                 if g == nil || g!.numberOfTouches == 0
@@ -179,6 +188,8 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
                     self.restoreLongPressRate()
                 }
             }
+            RunLoop.main.add(watchdog, forMode: .common)
+            longPressWatchdog = watchdog
         case .ended, .cancelled, .failed:
             restoreLongPressRate()
         default:
