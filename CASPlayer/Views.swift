@@ -763,7 +763,14 @@ struct SeriesDetailView: View {
     @State private var playingEntry: EpisodeEntry?
     @State private var playingFile: Cloud189.RestoredFile?
     @State private var lastPlayTime: TimeInterval = 0
-    @State private var reconnectedEntryId: Int?
+    /// 断流重连计数：旧版同一集只重连一次，第二次断播直接卡死
+    /// （1.06(12) 真机）。改可重复触发，靠进度推进重置+上限防死循环。
+    @State private var reconnectAttempts = 0
+    @State private var reconnectBaseTime: TimeInterval = 0
+    @State private var reconnecting = false
+    @State private var watchdogTask: Task<Void, Never>?
+    @State private var lastAdvanceAt = Date()
+    @State private var lastAdvanceCurrent: TimeInterval = 0
     @State private var startTime: TimeInterval = 0
     @State private var sourceChoices: [EpisodeEntry] = []
     @State private var showSourcePicker = false
@@ -877,6 +884,10 @@ struct SeriesDetailView: View {
                 }
             }
             sleepTask?.cancel(); sleepTask = nil
+            watchdogTask?.cancel(); watchdogTask = nil
+            reconnectAttempts = 0
+            reconnecting = false
+            PlaybackDiagnostics.log("播放器关闭")
             playURL = nil
             playerNotice = nil
             scrubValue = nil
@@ -890,6 +901,16 @@ struct SeriesDetailView: View {
             // 选集抽屉与提示条按窗口宽自适应，窄窗口不溢出）
             GeometryReader { playerGeo in
             ZStack(alignment: .topTrailing) {
+                Color.clear
+                    .onReceive(NotificationCenter.default.publisher(
+                        for: UIApplication.didEnterBackgroundNotification)) { _ in
+                        PlaybackDiagnostics.log("App 进后台（PiP/后台播放）进度=\(Int(playerControl.current))s 播放中=\(playerControl.isPlaying)")
+                    }
+                    .onReceive(NotificationCenter.default.publisher(
+                        for: UIApplication.willEnterForegroundNotification)) { _ in
+                        PlaybackDiagnostics.log("App 回前台 进度=\(Int(playerControl.current))s 播放中=\(playerControl.isPlaying)")
+                        lastAdvanceAt = Date()
+                    }
                 Color.black.ignoresSafeArea()
                 if let playURL {
                     PlayerView(url: playURL, title: playTitle, startTime: startTime,
@@ -898,6 +919,17 @@ struct SeriesDetailView: View {
                                    // 集尾样进度不进重连续播点（落盘侧 ProgressStore 同样拒存）
                                    if !PlaybackProgressSanitizer.isEndLike(current: current, total: total) {
                                        lastPlayTime = current
+                                   }
+                                   // 看门狗喂食：进度真推进才刷新；推进够远说明
+                                   // 上次重连成功了，重连计数清零可再触发。
+                                   if current > lastAdvanceCurrent + 1 {
+                                       lastAdvanceCurrent = current
+                                       lastAdvanceAt = Date()
+                                       if reconnectAttempts > 0,
+                                          current > reconnectBaseTime + 30 {
+                                           PlaybackDiagnostics.log("重连后进度推进到 \(Int(current))s，重连计数清零")
+                                           reconnectAttempts = 0
+                                       }
                                    }
                                    if let playingId {
                                        ProgressStore.save(seriesKey: seriesKey, entryId: playingId,
@@ -2289,14 +2321,64 @@ struct SeriesDetailView: View {
         Task { await play(next) }
     }
 
-    /// 直链断了（seek 重连/CDN 拒 Range）：自动重新还原取链；
-    /// 同一集只自动重连一次，防死循环。
-    private func reconnectAfterLinkError() {
-        guard let ep = playingEntry, reconnectedEntryId != ep.id else { return }
-        reconnectedEntryId = ep.id
+    /// 直链断了（seek 重连/CDN 拒 Range/卡死看门狗）：自动重新还原取链续播。
+    /// 可重复触发（旧版同一集只一次，第二次断播卡死）；防死循环靠
+    /// 次数上限+退避，进度推进 30 秒后计数清零（见 onProgress）。
+    private func reconnectAfterLinkError(reason: String = "断流") {
+        guard let ep = playingEntry, showPlayer else {
+            PlaybackDiagnostics.log("重连触发被忽略（无正在播条目）原因=\(reason)")
+            return
+        }
+        guard !reconnecting else {
+            PlaybackDiagnostics.log("重连已在进行，忽略重复触发 原因=\(reason)")
+            return
+        }
+        guard reconnectAttempts < 6 else {
+            PlaybackDiagnostics.log("重连次数达上限 6，停止自动重连 进度=\(Int(lastPlayTime))s")
+            playerNotice = "多次重连失败，请退出重试"
+            return
+        }
+        reconnectAttempts += 1
+        reconnectBaseTime = lastPlayTime
+        reconnecting = true
+        let attempt = reconnectAttempts
+        let resume = lastPlayTime
+        PlaybackDiagnostics.log("断流重连触发 第\(attempt)次 原因=\(reason) 续播点=\(Int(resume))s 集=\(episodeShort(ep))")
         errorText = "直链中断，正在重新还原取链…"
         playerNotice = errorText
-        Task { await play(ep, resumeAt: lastPlayTime, isReconnect: true) }
+        Task {
+            // 退避：第 1 次立即，后续 2/4/6…秒，防 CDN 限流下连环打
+            if attempt > 1 {
+                try? await Task.sleep(nanoseconds: UInt64(min(attempt - 1, 5) * 2) * 1_000_000_000)
+            }
+            await play(ep, resumeAt: resume, isReconnect: true)
+            reconnecting = false
+            lastAdvanceAt = Date()
+            lastAdvanceCurrent = resume
+            PlaybackDiagnostics.log("重连取链完成 第\(attempt)次，等待复播推进")
+        }
+    }
+
+    /// 卡死看门狗：播放中进度 25 秒不推进（断流没报错、画面定住）
+    /// 强制重取链续播。用户暂停/集尾/重连中不触发。
+    private func startWatchdog() {
+        watchdogTask?.cancel()
+        lastAdvanceAt = Date()
+        watchdogTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled, showPlayer, !reconnecting,
+                      playerControl.isPlaying, playerControl.total > 0 else { continue }
+                let stuck = Date().timeIntervalSince(lastAdvanceAt)
+                if stuck > 25,
+                   !PlaybackProgressSanitizer.isEndLike(
+                       current: playerControl.current, total: playerControl.total) {
+                    PlaybackDiagnostics.log("看门狗触发：进度 \(Int(stuck))s 未推进，卡在 \(Int(playerControl.current))s，强制重连")
+                    lastAdvanceAt = Date()
+                    reconnectAfterLinkError(reason: "卡死看门狗")
+                }
+            }
+        }
     }
 
     // MARK: - 外部播放（照用户设计图：底部弹层四播放器 + 记住默认 + 取消）
@@ -2440,7 +2522,11 @@ struct SeriesDetailView: View {
         defer {
             if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask) }
         }
-        if !isReconnect { reconnectedEntryId = nil }
+        if !isReconnect {
+            reconnectAttempts = 0
+            reconnecting = false
+        }
+        PlaybackDiagnostics.log("准备播放 集=\(episodeShort(ep)) 重连=\(isReconnect) 续播点=\(resumeAt.map { Int($0) } ?? -1)")
         if ep.id != playingId { forceKSEngine = false }
         let inPlayer = showPlayer
         preparingId = ep.id
@@ -2477,7 +2563,12 @@ struct SeriesDetailView: View {
             ProgressStore.saveLastPlayed(seriesKey: seriesKey, entry: ep)
             progressTick += 1
             showPlayer = true
+            lastAdvanceAt = Date()
+            lastAdvanceCurrent = startTime
+            startWatchdog()
+            PlaybackDiagnostics.log("取链成功 开始播放 起点=\(Int(startTime))s 直链=\(PlaybackDiagnostics.masked(restored.url))")
         } catch {
+            PlaybackDiagnostics.log("准备播放失败 重连=\(isReconnect)：\(error.localizedDescription)")
             errorText = error.localizedDescription
             if inPlayer { playerNotice = error.localizedDescription }
         }
