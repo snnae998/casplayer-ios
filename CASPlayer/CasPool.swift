@@ -2,7 +2,32 @@ import Foundation
 import UIKit
 
 struct CasPoolConfig {
-    static let base = URL(string: "https://caspool.13ss.top")!
+    static let defaultBase = "https://caspool.339669.xyz"
+    static let baseKey = "caspool_base_url"
+    /// 片池域名可在设置里改，改后立即生效（所有接口都走 base）。
+    static var base: URL {
+        if let saved = UserDefaults.standard.string(forKey: baseKey),
+           let url = normalized(saved) { return url }
+        return URL(string: defaultBase)!
+    }
+    static var baseText: String { base.absoluteString }
+    static func normalized(_ text: String) -> URL? {
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return nil }
+        if !t.contains("://") { t = "https://" + t }
+        while t.hasSuffix("/") { t.removeLast() }
+        guard let url = URL(string: t), let host = url.host, !host.isEmpty,
+              url.scheme == "https" || url.scheme == "http" else { return nil }
+        return url
+    }
+    static func saveBase(_ text: String) -> Bool {
+        guard let url = normalized(text) else { return false }
+        UserDefaults.standard.set(url.absoluteString, forKey: baseKey)
+        return true
+    }
+    static func resetBase() {
+        UserDefaults.standard.removeObject(forKey: baseKey)
+    }
     static let clientID = "csc_MLk_VnQYHUHJggUcwK9c4w"
     static let scopes = "catalog:read issues:write quota:read"
 }
