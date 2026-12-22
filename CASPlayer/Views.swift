@@ -797,6 +797,10 @@ struct SeriesDetailView: View {
     /// 片池海报预加载：拿到真实宽高比后背景容器按比例收紧，
     /// 横版图不再留模糊空区、竖版海报完整显示两侧模糊填充。
     @State private var posterImage: UIImage?
+    /// 背景容器宽高比只认进入详情后第一张已知图并锁定：海报/TMDB 背景
+    /// 迟到替换时容器高度不再重算，避免「刚进正常、等一会放大截掉」
+    /// （1.07 真机《火场追凶》：迟到图按新比例 fill 进近方形容器裁两侧人脸）。
+    @State private var lockedBackdropAspect: CGFloat?
     @State private var showSearch = false
     @StateObject private var searchState = AppState()
     /// 集卡片翻页锚点（左右箭头按页滚动横向卡片）。
@@ -1502,20 +1506,23 @@ struct SeriesDetailView: View {
         }
     }
 
-    /// 背景大图高度：照参考图占约 0.55-0.65 倍屏高（393 宽约 1.25 倍宽），
-    /// 清晰图铺满填充（fill）而不是 fit——test10 用 fit，横版图只占
-    /// 容器上半截、下半截全是渐变空区，用户判定「上面大图后退了」。
-    /// 横版图加高会裁两侧，封顶到可见宽度不低于原图 56%，保两边人脸；
-    /// 竖版海报封顶 1.32 倍宽，裁底部不裁脸。
+    /// 背景大图高度：按锁定宽高比算，横版图容器与图同比例（fit 完整
+    /// 显示、两侧人脸不裁），竖版海报封顶 1.02 倍宽（fill 铺满宽、
+    /// 只裁底部不裁脸）。比例锁定后迟到替换图不改容器高度，
+    /// 加载前后尺寸稳定不跳变、不放大。
     private func backdropImageHeight(width: CGFloat) -> CGFloat {
         let img = backdropImage ?? posterImage
             ?? ImageDiskCache.memoryImage(meta.posterURL ?? item.posterURL)
-        guard let img, img.size.height > 0 else { return width * 0.98 }
-        let aspect = img.size.width / img.size.height
-        if aspect >= 1 {
-            return min(width * 1.02, width / (0.56 * aspect))
-        }
-        return min(width * 1.02, width / aspect)
+        let aspect = lockedBackdropAspect
+            ?? img.flatMap { $0.size.height > 0 ? $0.size.width / $0.size.height : nil }
+        guard let aspect, aspect > 0 else { return width * 0.98 }
+        return min(width * 1.02, max(width * 0.56, width / aspect))
+    }
+
+    /// 第一张已知背景图到达时锁定宽高比（只锁一次，替换图不重锁）。
+    private func lockBackdropAspect(_ image: UIImage) {
+        guard lockedBackdropAspect == nil, image.size.height > 0 else { return }
+        lockedBackdropAspect = image.size.width / image.size.height
     }
 
     /// 沉浸背景：清晰图铺满到顶，图下沿起渐变淡出到页面底色，
@@ -1557,21 +1564,25 @@ struct SeriesDetailView: View {
             .blur(radius: 22)
             .clipped()
             .overlay(Color.black.opacity(0.25))
-            // 清晰层铺满大图框（fill）：图本身占满约半屏，
-            // 高度已按比例封顶保人脸，渐变只在下沿淡出
-            // 清晰层限宽居中（iPad 不全宽拉伸），两侧由下方全宽模糊层填充，无硬边
-            if let backdropImage {
-                Image(uiImage: backdropImage)
-                    .resizable().scaledToFill()
-                    .frame(width: contentWidth, height: height, alignment: .top)
-                    .clipped()
-                    .transition(.opacity)
-            } else {
-                CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: { Color.clear }
+            // 清晰层只用已预加载的 UIImage（海报/TMDB 背景），不用
+            // CachedAsyncImage 迟到上图：旧版迟到图 scaledToFill 进
+            // 近方形容器，横版图被放大裁掉两侧人脸（1.07 真机）。
+            // 横版 fit 完整显示不裁主体；竖版 fill 铺满宽只裁底部。
+            // 容器比例已锁定，替换图只淡入不改尺寸。限宽居中
+            // （iPad 不全宽拉伸），两侧由下方全宽模糊层填充，无硬边。
+            if let clearImage = backdropImage ?? posterImage {
+                let clearAspect = clearImage.size.height > 0
+                    ? clearImage.size.width / clearImage.size.height : 1
+                Group {
+                    if clearAspect >= 1 {
+                        Image(uiImage: clearImage).resizable().scaledToFit()
+                    } else {
+                        Image(uiImage: clearImage).resizable().scaledToFill()
+                    }
+                }
                 .frame(width: contentWidth, height: height, alignment: .top)
                 .clipped()
+                .transition(.opacity)
             }
         }
         // 遮罩只加在整个背景容器上：各层高度一致、淡出曲线对齐，
@@ -1579,7 +1590,8 @@ struct SeriesDetailView: View {
         .frame(width: width, height: height)
         .mask(fadeMask)
         .overlay(scrim.frame(width: width, height: height))
-        .animation(.easeInOut(duration: 0.35), value: imageHeight)
+        // 不对 imageHeight 做动画：比例锁定前的一次收紧直接落位，
+        // 不演「慢慢放大」的缩放过程
     }
 
     /// 头图占位：高度与背景清晰图对齐（略收 6pt），标题随即压进
@@ -2216,12 +2228,15 @@ struct SeriesDetailView: View {
             meta.episodeCount = item.episodeCount
         }
         if let cached = ImageDiskCache.memoryImage(meta.posterURL ?? item.posterURL) {
+            lockBackdropAspect(cached)
+            posterImage = cached
             extractTint(from: cached)
         }
         // 海报预加载拿真实宽高比，背景容器按比例收紧不留模糊空区
         if let poster = meta.posterURL ?? item.posterURL {
             Task {
                 if let image = await ImageDiskCache.image(for: poster) {
+                    lockBackdropAspect(image)
                     withAnimation(.easeInOut(duration: 0.35)) { posterImage = image }
                     extractTint(from: image)
                 }
@@ -2243,7 +2258,8 @@ struct SeriesDetailView: View {
             if let poster = meta.posterURL, poster != item.posterURL {
                 Task {
                     if let image = await ImageDiskCache.image(for: poster) {
-                        withAnimation(.easeInOut(duration: 0.35)) { posterImage = image }
+                        lockBackdropAspect(image)
+                    withAnimation(.easeInOut(duration: 0.35)) { posterImage = image }
                     extractTint(from: image)
                     }
                 }
@@ -2267,6 +2283,7 @@ struct SeriesDetailView: View {
     private func preloadBackdrop(_ url: URL) async {
         guard backdropImage == nil,
               let image = await ImageDiskCache.image(for: url) else { return }
+        lockBackdropAspect(image)
         withAnimation(.easeInOut(duration: 0.45)) { backdropImage = image }
         extractTint(from: image)
     }
@@ -2934,13 +2951,6 @@ struct SettingsView: View {
                                PlaybackPrefs.sleepLabel(sleepMinutes))
                     }
                     .buttonStyle(.plain)
-                    divider
-                    NavigationLink {
-                        DiagnosticsView()
-                    } label: {
-                        navRow("doc.text.magnifyingglass", .gray, "播放诊断日志", "查看")
-                    }
-                    .buttonStyle(.plain)
                 }
 
                 section("外观") {
@@ -2980,7 +2990,12 @@ struct SettingsView: View {
                 }
 
                 section("关于") {
-                    infoRow("info.circle.fill", .blue, "版本", Self.versionLabel)
+                    NavigationLink {
+                        AboutView()
+                    } label: {
+                        navRow("info.circle.fill", .blue, "版本", Self.versionLabel)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 16)
@@ -3147,6 +3162,31 @@ struct SettingsView: View {
 }
 
 // MARK: 设置二级页
+
+/// 关于页（二级页）：版本 + 播放诊断日志入口放深一层，
+/// 不占一级设置显眼位置（用户 2026-12-22 定，正式版保留日志）。
+struct AboutView: View {
+    var body: some View {
+        Form {
+            Section {
+                HStack {
+                    Text("版本")
+                    Spacer()
+                    Text(SettingsView.versionLabel).foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                NavigationLink {
+                    DiagnosticsView()
+                } label: {
+                    Label("播放诊断日志", systemImage: "doc.text.magnifyingglass")
+                }
+            }
+        }
+        .navigationTitle("关于")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
 
 /// 片池域名填写（二级页）：默认 caspool.339669.xyz，可改可恢复默认。
 struct PoolDomainEditView: View {
