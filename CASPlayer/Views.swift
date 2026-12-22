@@ -2980,9 +2980,6 @@ struct SettingsView: View {
 
                 section("关于") {
                     infoRow("info.circle.fill", .blue, "版本", Self.versionLabel)
-                    divider
-                    infoRow("play.rectangle.fill", .green, "播放内核",
-                            PlaybackPrefs.engineLabel(PlaybackPrefs.engine))
                 }
             }
             .padding(.horizontal, 16)
