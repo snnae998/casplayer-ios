@@ -2167,6 +2167,14 @@ struct SeriesDetailView: View {
 
     /// 播完自动下一集（设置页开关，默认开）：同来源序号优先。
     private func playNextIfEnabled() {
+        // 真播完才连播：进度离结尾还远的「结束」是直链断流，
+        // 走重连续播本集，绝不跳下一集（KS/mpv 双内核统一兜底）。
+        let current = playerControl.current
+        let total = playerControl.total
+        guard total > 0, current >= total - 15 || current >= total * 0.98 else {
+            reconnectAfterLinkError()
+            return
+        }
         // 切集不删上一集还原文件，按保留时长复用不重复扣额度
         let enabled = UserDefaults.standard.object(forKey: "auto_next") as? Bool ?? true
         guard enabled, let next = adjacentEpisode(offset: 1) else { closePlayer(); return }
