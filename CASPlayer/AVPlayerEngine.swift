@@ -647,6 +647,60 @@ final class RemuxSession {
         if !isCancelled { onError(reason) }
     }
 
+    /// extradata 为空（DV 源）时从首个视频关键帧提取参数集装回输出
+    /// codecpar，muxer 才能写完整 hvcC。失败静默（回退 KS 兜底）。
+    private func extractExtradata(input: UnsafeMutablePointer<AVFormatContext>,
+                                  videoIndex: Int,
+                                  inStream: UnsafeMutablePointer<AVStream>,
+                                  outPar: UnsafeMutablePointer<AVCodecParameters>) {
+        guard let filter = av_bsf_get_by_name("extract_extradata") else { return }
+        var bsf: UnsafeMutablePointer<AVBSFContext>?
+        guard av_bsf_alloc(filter, &bsf) >= 0, let bsf else { return }
+        defer { var b: UnsafeMutablePointer<AVBSFContext>? = bsf; av_bsf_free(&b) }
+        avcodec_parameters_copy(bsf.pointee.par_in, inStream.pointee.codecpar)
+        bsf.pointee.time_base_in = inStream.pointee.time_base
+        guard av_bsf_init(bsf) >= 0 else { return }
+        guard let packet = av_packet_alloc() else { return }
+        defer { var p: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&p) }
+        var tries = 0
+        while tries < 300, !isCancelled {
+            tries += 1
+            guard av_read_frame(input, packet) >= 0 else { break }
+            let isKeyVideo = Int(packet.pointee.stream_index) == videoIndex
+                && packet.pointee.flags & AV_PKT_FLAG_KEY != 0
+            if isKeyVideo {
+                if av_bsf_send_packet(bsf, packet) >= 0 {
+                    let outPkt = av_packet_alloc()
+                    while let outPkt, av_bsf_receive_packet(bsf, outPkt) >= 0 {
+                        av_packet_unref(outPkt)
+                    }
+                    if let outPkt {
+                        var p: UnsafeMutablePointer<AVPacket>? = outPkt
+                        av_packet_free(&p)
+                    }
+                }
+                av_packet_unref(packet)
+                break
+            }
+            av_packet_unref(packet)
+        }
+        let parOut = bsf.pointee.par_out.pointee
+        guard parOut.extradata_size >= 23, let extra = parOut.extradata else {
+            PlaybackDiagnostics.log("AV DV extradata 提取失败 size=\(parOut.extradata_size)")
+            return
+        }
+        if outPar.pointee.extradata != nil {
+            var old: UnsafeMutableRawPointer? = UnsafeMutableRawPointer(outPar.pointee.extradata)
+            av_freep(&old)
+        }
+        let size = Int(parOut.extradata_size)
+        guard let buf = av_mallocz(size + 64) else { return }
+        memcpy(buf, extra, size)
+        outPar.pointee.extradata = buf.assumingMemoryBound(to: UInt8.self)
+        outPar.pointee.extradata_size = Int32(size)
+        PlaybackDiagnostics.log("AV DV extradata 已提取 size=\(size)，按普通 HEVC 播")
+    }
+
     private func remux() {
         let (opened, openError) = AVProbe.openInput(source)
         guard let input = opened else {
@@ -723,6 +777,43 @@ final class RemuxSession {
             let tb = vStream.pointee.time_base
             let ts = Int64(start * Double(tb.den) / Double(max(tb.num, 1)))
             _ = av_seek_frame(input, Int32(videoIndex), ts, AVSEEK_FLAG_BACKWARD)
+        }
+
+        // DV 集修复（1.06(18) 日志 S1E5 -8971，init hvc1(94) hvcC(8)
+        // 截断）：DV 源 MKV 的 HEVC extradata 为空、参数集在码流内，
+        // muxer 写出空 hvcC，剥 dvcC 后只剩空壳 AVPlayer 拒轨。
+        // 写头前用 extract_extradata 从首个关键帧提取完整参数集装回
+        // 输出 codecpar，并剥 DOVI side data，只改 DV 标记、按普通
+        // HEVC 播。预读后 seek 回起点，主循环照常读。
+        if let outIndex = streamMap[videoIndex],
+           let inStream = input.pointee.streams?[videoIndex],
+           let outStream = output.pointee.streams?[outIndex],
+           inStream.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_HEVC {
+            let outPar = outStream.pointee.codecpar!
+            // 剥 DOVI 配置 side data，防 muxer 写 dvh1/dvcC
+            if outPar.pointee.nb_coded_side_data > 0,
+               let side = outPar.pointee.coded_side_data {
+                var keep = 0
+                for j in 0..<Int(outPar.pointee.nb_coded_side_data) {
+                    if side[j].type == AV_PKT_DATA_DOVI_CONF {
+                        av_free(side[j].data)
+                    } else {
+                        side[keep] = side[j]
+                        keep += 1
+                    }
+                }
+                outPar.pointee.nb_coded_side_data = Int32(keep)
+            }
+            if outPar.pointee.extradata_size < 23 {
+                extractExtradata(input: input, videoIndex: videoIndex,
+                                 inStream: inStream, outPar: outPar)
+                // 预读消耗了包，seek 回目标起点（直链可 range seek）
+                let tb = inStream.pointee.time_base
+                let ts = Int64(max(start, 0) * Double(tb.den)
+                               / Double(max(tb.num, 1)))
+                _ = av_seek_frame(input, Int32(videoIndex), ts,
+                                  AVSEEK_FLAG_BACKWARD)
+            }
         }
 
         var pb: UnsafeMutablePointer<AVIOContext>?
