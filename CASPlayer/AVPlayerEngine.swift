@@ -647,58 +647,217 @@ final class RemuxSession {
         if !isCancelled { onError(reason) }
     }
 
-    /// extradata 为空（DV 源）时从首个视频关键帧提取参数集装回输出
-    /// codecpar，muxer 才能写完整 hvcC。失败静默（回退 KS 兜底）。
-    private func extractExtradata(input: UnsafeMutablePointer<AVFormatContext>,
-                                  videoIndex: Int,
-                                  inStream: UnsafeMutablePointer<AVStream>,
-                                  outPar: UnsafeMutablePointer<AVCodecParameters>) {
-        guard let filter = av_bsf_get_by_name("extract_extradata") else { return }
-        var bsf: UnsafeMutablePointer<AVBSFContext>?
-        guard av_bsf_alloc(filter, &bsf) >= 0, let bsf else { return }
-        defer { var b: UnsafeMutablePointer<AVBSFContext>? = bsf; av_bsf_free(&b) }
-        avcodec_parameters_copy(bsf.pointee.par_in, inStream.pointee.codecpar)
-        bsf.pointee.time_base_in = inStream.pointee.time_base
-        guard av_bsf_init(bsf) >= 0 else { return }
-        guard let packet = av_packet_alloc() else { return }
-        defer { var p: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&p) }
-        var tries = 0
-        while tries < 300, !isCancelled {
-            tries += 1
-            guard av_read_frame(input, packet) >= 0 else { break }
-            let isKeyVideo = Int(packet.pointee.stream_index) == videoIndex
-                && packet.pointee.flags & AV_PKT_FLAG_KEY != 0
-            if isKeyVideo {
-                if av_bsf_send_packet(bsf, packet) >= 0 {
-                    let outPkt = av_packet_alloc()
-                    while let outPkt, av_bsf_receive_packet(bsf, outPkt) >= 0 {
-                        av_packet_unref(outPkt)
-                    }
-                    if let outPkt {
-                        var p: UnsafeMutablePointer<AVPacket>? = outPkt
-                        av_packet_free(&p)
-                    }
-                }
-                av_packet_unref(packet)
-                break
+    /// hvcc 有效性：configurationVersion=1、数组能完整走完且含
+    /// VPS(32)/SPS(33)/PPS(34)。(19) 真机 DV 集无提取日志、init
+    /// 仍 hvcC(8)：要么 extradata_size>=23 但内容不是有效 hvcc
+    /// （旧条件只判长度没触发），要么 bsf 某步静默失败。现按内容
+    /// 判触发，提取全程记日志，bsf 不行再手工从码流 NAL 拼 hvcc。
+    private func hvccValid(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count >= 23, bytes[0] == 1 else { return false }
+        var i = 23
+        var found: Set<Int> = []
+        for _ in 0..<Int(bytes[22]) {
+            guard i + 3 <= bytes.count else { return false }
+            let type = Int(bytes[i] & 0x3f)
+            let count = Int(bytes[i+1]) << 8 | Int(bytes[i+2])
+            i += 3
+            for _ in 0..<count {
+                guard i + 2 <= bytes.count else { return false }
+                let len = Int(bytes[i]) << 8 | Int(bytes[i+1])
+                i += 2
+                guard len > 0, i + len <= bytes.count else { return false }
+                i += len
             }
-            av_packet_unref(packet)
+            if count > 0 { found.insert(type) }
         }
-        let parOut = bsf.pointee.par_out.pointee
-        guard parOut.extradata_size >= 23, let extra = parOut.extradata else {
-            PlaybackDiagnostics.log("AV DV extradata 提取失败 size=\(parOut.extradata_size)")
-            return
+        return found.contains(32) && found.contains(33) && found.contains(34)
+    }
+
+    private func extradataBytes(_ par: UnsafeMutablePointer<AVCodecParameters>) -> [UInt8] {
+        guard par.pointee.extradata_size > 0, let extra = par.pointee.extradata else { return [] }
+        return [UInt8](UnsafeBufferPointer(start: extra, count: Int(par.pointee.extradata_size)))
+    }
+
+    private func installExtradata(_ bytes: [UInt8],
+                                  outPar: UnsafeMutablePointer<AVCodecParameters>,
+                                  how: String) -> Bool {
+        guard hvccValid(bytes) else {
+            PlaybackDiagnostics.log("AV DV extradata \(how) 结果无效 size=\(bytes.count)")
+            return false
         }
         if outPar.pointee.extradata != nil {
             var old: UnsafeMutableRawPointer? = UnsafeMutableRawPointer(outPar.pointee.extradata)
             av_freep(&old)
         }
-        let size = Int(parOut.extradata_size)
-        guard let buf = av_mallocz(size + 64) else { return }
-        memcpy(buf, extra, size)
+        guard let buf = av_mallocz(bytes.count + 64) else {
+            PlaybackDiagnostics.log("AV DV extradata \(how) av_mallocz 失败")
+            return false
+        }
+        bytes.withUnsafeBufferPointer { memcpy(buf, $0.baseAddress, bytes.count) }
         outPar.pointee.extradata = buf.assumingMemoryBound(to: UInt8.self)
-        outPar.pointee.extradata_size = Int32(size)
-        PlaybackDiagnostics.log("AV DV extradata 已提取 size=\(size)，按普通 HEVC 播")
+        outPar.pointee.extradata_size = Int32(bytes.count)
+        PlaybackDiagnostics.log("AV DV extradata 已提取（\(how)）size=\(bytes.count)，按普通 HEVC 播")
+        return true
+    }
+
+    /// 从关键帧包数据手工拼 hvcc：MKV 包内 NAL 为长度前缀（默认
+    /// 4 字节）或 AnnexB 起始码，两种都认；取 VPS/SPS/PPS，头部
+    /// profile/tier/level 取自 SPS（去仿真预防字节后 SPS[3..<15]）。
+    private func manualHVCC(from packets: [[UInt8]]) -> [UInt8]? {
+        var nals: [Int: [UInt8]] = [:]
+        for data in packets {
+            var units: [[UInt8]] = []
+            if data.count >= 4, data[0] == 0, data[1] == 0,
+               (data[2] == 1 || (data[2] == 0 && data[3] == 1)) {
+                var starts: [Int] = []
+                var i = 0
+                while i + 3 <= data.count {
+                    if data[i] == 0, data[i+1] == 0, data[i+2] == 1 {
+                        starts.append(i + 3); i += 3
+                    } else { i += 1 }
+                }
+                for (idx, st) in starts.enumerated() {
+                    var en = idx + 1 < starts.count ? starts[idx+1] - 3 : data.count
+                    while en > st, data[en-1] == 0 { en -= 1 }
+                    if en > st { units.append(Array(data[st..<en])) }
+                }
+            } else {
+                var i = 0
+                while i + 4 <= data.count {
+                    let len = Int(data[i]) << 24 | Int(data[i+1]) << 16
+                        | Int(data[i+2]) << 8 | Int(data[i+3])
+                    guard len > 0, i + 4 + len <= data.count else { break }
+                    units.append(Array(data[i+4..<i+4+len]))
+                    i += 4 + len
+                }
+            }
+            for unit in units where unit.count >= 2 {
+                let type = Int(unit[0] >> 1) & 0x3f
+                if [32, 33, 34].contains(type), nals[type] == nil {
+                    nals[type] = unit
+                }
+            }
+            if nals.count == 3 { break }
+        }
+        guard let vps = nals[32], let spsRaw = nals[33], let pps = nals[34] else {
+            PlaybackDiagnostics.log("AV DV 手工拼 hvcc 缺参数集 已有=\(nals.keys.sorted())")
+            return nil
+        }
+        // SPS 去仿真预防（00 00 03 -> 00 00）后取 profile_tier_level
+        var sps: [UInt8] = []
+        var j = 0
+        while j < spsRaw.count {
+            if j + 2 < spsRaw.count, spsRaw[j] == 0, spsRaw[j+1] == 0, spsRaw[j+2] == 3 {
+                sps += [0, 0]; j += 3
+            } else { sps.append(spsRaw[j]); j += 1 }
+        }
+        guard sps.count >= 15 else {
+            PlaybackDiagnostics.log("AV DV 手工拼 hvcc SPS 太短 \(sps.count)")
+            return nil
+        }
+        let profileIdc = sps[3] & 0x1f
+        let bitDepth: UInt8 = profileIdc == 2 ? 0xfa : 0xf8 // Main10=10bit
+        var hvcc: [UInt8] = [1] + Array(sps[3..<15])
+            + [0xf0, 0x00, 0xfc, 0xfd, bitDepth, bitDepth, 0x00, 0x00, 0x0f, 3]
+        for (type, nal) in [(32, vps), (33, spsRaw), (34, pps)] {
+            hvcc += [UInt8(0x80 | type), 0, 1,
+                     UInt8(nal.count >> 8 & 0xff), UInt8(nal.count & 0xff)] + nal
+        }
+        return hvcc
+    }
+
+    /// extradata 无效（DV 源）时从首个视频关键帧提取参数集装回输出
+    /// codecpar，muxer 才能写完整 hvcC。bsf 优先，失败手工拼，
+    /// 每步结果都进诊断日志（(19) 静默失败无从定位的教训）。
+    private func extractExtradata(input: UnsafeMutablePointer<AVFormatContext>,
+                                  videoIndex: Int,
+                                  inStream: UnsafeMutablePointer<AVStream>,
+                                  outPar: UnsafeMutablePointer<AVCodecParameters>) {
+        PlaybackDiagnostics.log("AV DV extradata 提取触发 inSize=\(inStream.pointee.codecpar.pointee.extradata_size) outSize=\(outPar.pointee.extradata_size)")
+        guard let packet = av_packet_alloc() else {
+            PlaybackDiagnostics.log("AV DV extradata 提取失败 av_packet_alloc")
+            return
+        }
+        defer { var p: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&p) }
+        // 预读关键帧包（留副本供手工拼），bsf 与手工共用同一批包
+        var keyPackets: [[UInt8]] = []
+        var tries = 0
+        var readRet: Int32 = 0
+        while tries < 600, keyPackets.count < 3, !isCancelled {
+            tries += 1
+            readRet = av_read_frame(input, packet)
+            guard readRet >= 0 else { break }
+            let isKeyVideo = Int(packet.pointee.stream_index) == videoIndex
+                && packet.pointee.flags & AV_PKT_FLAG_KEY != 0
+            if isKeyVideo, let data = packet.pointee.data, packet.pointee.size > 0 {
+                keyPackets.append([UInt8](UnsafeBufferPointer(
+                    start: data, count: Int(packet.pointee.size))))
+                if manualHVCC(from: keyPackets) != nil {
+                    av_packet_unref(packet)
+                    break
+                }
+            }
+            av_packet_unref(packet)
+        }
+        PlaybackDiagnostics.log("AV DV extradata 预读 tries=\(tries) 关键帧包=\(keyPackets.count) readRet=\(readRet)")
+        guard !keyPackets.isEmpty else {
+            PlaybackDiagnostics.log("AV DV extradata 提取失败 无关键帧包")
+            return
+        }
+        // 路径一：extract_extradata bsf
+        if let filter = av_bsf_get_by_name("extract_extradata") {
+            var bsf: UnsafeMutablePointer<AVBSFContext>?
+            let allocRet = av_bsf_alloc(filter, &bsf)
+            if allocRet >= 0, let bsf {
+                defer { var b: UnsafeMutablePointer<AVBSFContext>? = bsf; av_bsf_free(&b) }
+                avcodec_parameters_copy(bsf.pointee.par_in, inStream.pointee.codecpar)
+                bsf.pointee.time_base_in = inStream.pointee.time_base
+                let initRet = av_bsf_init(bsf)
+                PlaybackDiagnostics.log("AV DV bsf init ret=\(initRet)")
+                if initRet >= 0 {
+                    for data in keyPackets {
+                        var pkt = av_packet_alloc()
+                        if let pkt {
+                            _ = av_new_packet(pkt, Int32(data.count))
+                            data.withUnsafeBufferPointer {
+                                memcpy(pkt.pointee.data, $0.baseAddress, data.count)
+                            }
+                            pkt.pointee.stream_index = Int32(videoIndex)
+                            pkt.pointee.flags = AV_PKT_FLAG_KEY
+                            let sendRet = av_bsf_send_packet(bsf, pkt)
+                            var recvRet: Int32 = 0
+                            let outPkt = av_packet_alloc()
+                            while let outPkt {
+                                recvRet = av_bsf_receive_packet(bsf, outPkt)
+                                if recvRet < 0 { break }
+                                av_packet_unref(outPkt)
+                            }
+                            PlaybackDiagnostics.log("AV DV bsf send=\(sendRet) recv=\(recvRet) parOutSize=\(bsf.pointee.par_out.pointee.extradata_size)")
+                            if let outPkt {
+                                var p: UnsafeMutablePointer<AVPacket>? = outPkt
+                                av_packet_free(&p)
+                            }
+                        }
+                        if pkt != nil { av_packet_free(&pkt) }
+                        if hvccValid(extradataBytes(bsf.pointee.par_out)) { break }
+                    }
+                    if installExtradata(extradataBytes(bsf.pointee.par_out),
+                                        outPar: outPar, how: "bsf") {
+                        return
+                    }
+                }
+            } else {
+                PlaybackDiagnostics.log("AV DV bsf alloc ret=\(allocRet)")
+            }
+        } else {
+            PlaybackDiagnostics.log("AV DV bsf extract_extradata 不存在")
+        }
+        // 路径二：手工从 NAL 拼 hvcc
+        if let hvcc = manualHVCC(from: keyPackets) {
+            _ = installExtradata(hvcc, outPar: outPar, how: "手工")
+        } else {
+            PlaybackDiagnostics.log("AV DV extradata 提取失败 bsf 与手工均未产出有效 hvcc")
+        }
     }
 
     private func remux() {
@@ -804,7 +963,9 @@ final class RemuxSession {
                 }
                 outPar.pointee.nb_coded_side_data = Int32(keep)
             }
-            if outPar.pointee.extradata_size < 23 {
+            let extraNow = extradataBytes(outPar)
+            PlaybackDiagnostics.log("AV HEVC extradata size=\(extraNow.count) head=\(extraNow.prefix(4).map { String(format: "%02x", $0) }.joined()) hvccValid=\(hvccValid(extraNow))")
+            if !hvccValid(extraNow) {
                 extractExtradata(input: input, videoIndex: videoIndex,
                                  inStream: inStream, outPar: outPar)
                 // 预读消耗了包，seek 回目标起点（直链可 range seek）
