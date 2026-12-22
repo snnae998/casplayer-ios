@@ -46,6 +46,19 @@ enum AVProbe {
         [AV_CODEC_ID_AAC, AV_CODEC_ID_AC3, AV_CODEC_ID_EAC3, AV_CODEC_ID_MP3,
          AV_CODEC_ID_ALAC, AV_CODEC_ID_FLAC].contains(id)
     }
+    /// 音轨优选序：AAC 最稳；EAC3 的 dec3 box 变体 AVPlayer 较挑，
+    /// 有 AAC 时不先选 EAC3（真机一集 [eac3,flac,aac,eac3] 选了 eac3）。
+    static func audioRank(_ id: AVCodecID) -> Int {
+        switch id {
+        case AV_CODEC_ID_AAC: return 0
+        case AV_CODEC_ID_EAC3: return 1
+        case AV_CODEC_ID_AC3: return 2
+        case AV_CODEC_ID_MP3: return 3
+        case AV_CODEC_ID_ALAC: return 4
+        case AV_CODEC_ID_FLAC: return 5
+        default: return 99
+        }
+    }
     static func codecName(_ id: AVCodecID) -> String {
         guard let cstr = avcodec_get_name(id) else { return "未知编码" }
         return String(cString: cstr)
@@ -136,6 +149,11 @@ final class AVHLSServer {
     private var sessionToken = ""
     /// 当前播放位置（相对会话时间轴），拆封装据此限速防整集预下载。
     private var playbackRelative: TimeInterval = 0
+    /// 活跃连接必须强保留到发送完成：NWConnection 被释放即取消，
+    /// 大分片（几百 KB~几 MB）会在途中被截断，AVPlayer 拿到残缺
+    /// mdat 立即 -16041（1.06(11)~(15) 真机 AV 全播不了的主嫌疑：
+    /// playlist/init 小文件能送达，分片一拉就失败）。
+    private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
 
     var generatedDuration: TimeInterval {
         lock.lock(); defer { lock.unlock() }
@@ -227,8 +245,25 @@ final class AVHLSServer {
     }
 
     private func handle(_ connection: NWConnection) {
+        lock.lock()
+        activeConnections[ObjectIdentifier(connection)] = connection
+        lock.unlock()
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .cancelled, .failed:
+                self?.release(connection)
+            default:
+                break
+            }
+        }
         connection.start(queue: queue)
         receiveRequest(connection, buffer: Data())
+    }
+
+    private func release(_ connection: NWConnection) {
+        lock.lock()
+        activeConnections[ObjectIdentifier(connection)] = nil
+        lock.unlock()
     }
 
     private func receiveRequest(_ connection: NWConnection, buffer: Data) {
@@ -301,15 +336,26 @@ final class AVHLSServer {
                 // (-16041)。注入 EXT-X-START 钉死从 playlist 开头播。
                 var text = String(data: data, encoding: .utf8) ?? ""
                 if !text.contains("EXT-X-START") {
-                    text = text.replacingOccurrences(
-                        of: "#EXTM3U\n",
-                        with: "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n")
+                    // EXT-X-START 放 VERSION 之后（规范顺序，AVPlayer 解析更稳）
+                    if text.contains("#EXT-X-VERSION:") {
+                        text = text.replacingOccurrences(
+                            of: "#EXT-X-VERSION:7\n",
+                            with: "#EXT-X-VERSION:7\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n")
+                    } else {
+                        text = text.replacingOccurrences(
+                            of: "#EXTM3U\n",
+                            with: "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n")
+                    }
                     data = Data(text.utf8)
                 }
                 PlaybackDiagnostics.log("HLS playlist 内容：\(text.replacingOccurrences(of: "\n", with: " | "))")
             } else if parts[1].hasSuffix(".mp4") {
-                // 空 sdtp box 会让 AVFoundation HLS 路径整轨丢弃（已知坑），伺服前剥掉
-                data = Self.stripBoxes(data, drop: ["sdtp"])
+                // CMAF 清理：空 sdtp 会让 AVFoundation HLS 路径整轨丢弃；
+                // edts/elst 编辑列表 CMAF 不允许（muxer 已设 use_editlist=0，
+                // 这里再兜底剥）；DV 配置 dvcC/dvvC 与 dby1 品牌在 hvc1
+                // 样本条目下会让 AVPlayer 拒轨，剥掉按普通 HEVC 播。
+                data = Self.stripBoxes(data, drop: ["sdtp", "edts", "dvcC", "dvvC"])
+                data = Self.sanitizeBrands(data)
                 PlaybackDiagnostics.log("HLS init 结构：\(Self.boxSummary(data))")
             } else if parts[1].hasSuffix(".m4s") {
                 PlaybackDiagnostics.log("HLS 分片 \(parts[1]) 结构：\(Self.boxSummary(data))")
@@ -327,8 +373,26 @@ final class AVHLSServer {
         }
     }
 
-    /// 递归剥掉指定 box 并修正父级 size（只动容器 box，未知结构原样返回）。
+    /// 样本条目子 box 起始偏移（相对条目 box 起点）：视频条目固定头
+    /// 78 字节，音频条目 28 字节（version 1 再加 16、version 2 加 36）。
+    static func sampleEntryChildOffset(_ bytes: [UInt8], _ i: Int, _ type: String) -> Int? {
+        if ["hvc1","hev1","avc1","avc3","dvh1","dvhe"].contains(type) { return 86 }
+        if ["mp4a","ec-3","ac-3","fLaC","alac"].contains(type) {
+            guard i + 36 <= bytes.count else { return nil }
+            let version = Int(bytes[i+16]) << 8 | Int(bytes[i+17])
+            return 36 + (version == 1 ? 16 : version == 2 ? 36 : 0)
+        }
+        return nil
+    }
+
+    /// 递归剥掉指定 box 并修正父级 size；深入 stsd 样本条目剥
+    /// dvcC/dvvC，dvh1/dvhe 条目改名 hvc1（按普通 HEVC 播）。
+    /// 未知/畸形结构原样返回，不冒险改坏。
     static func stripBoxes(_ data: Data, drop: Set<String>) -> Data {
+        func header(_ size: Int, _ type: String) -> [UInt8] {
+            [UInt8(size >> 24 & 0xff), UInt8(size >> 16 & 0xff),
+             UInt8(size >> 8 & 0xff), UInt8(size & 0xff)] + Array(type.utf8)
+        }
         func walk(_ bytes: [UInt8], _ start: Int, _ end: Int) -> [UInt8]? {
             var out: [UInt8] = []
             var i = start
@@ -341,10 +405,19 @@ final class AVHLSServer {
                     // 丢弃
                 } else if ["moov","trak","mdia","minf","stbl","mvex","edts"].contains(type) {
                     guard let inner = walk(bytes, i + 8, i + size) else { return nil }
-                    let newSize = 8 + inner.count
-                    out += [UInt8(newSize >> 24 & 0xff), UInt8(newSize >> 16 & 0xff),
-                            UInt8(newSize >> 8 & 0xff), UInt8(newSize & 0xff)]
-                    out += bytes[i+4..<i+8]
+                    out += header(8 + inner.count, type) + inner
+                } else if type == "stsd", size >= 16 {
+                    // stsd 头：version/flags + entry_count，再是样本条目
+                    guard let inner = walk(bytes, i + 16, i + size) else { return nil }
+                    out += header(16 + inner.count, type)
+                    out += bytes[i+8..<i+16]
+                    out += inner
+                } else if let childOff = sampleEntryChildOffset(bytes, i, type),
+                          i + childOff <= i + size {
+                    guard let inner = walk(bytes, i + childOff, i + size) else { return nil }
+                    let renamed = (type == "dvh1" || type == "dvhe") ? "hvc1" : type
+                    out += header(childOff + inner.count, renamed)
+                    out += bytes[i+8..<i+childOff]
                     out += inner
                 } else {
                     out += bytes[i..<i+size]
@@ -358,15 +431,38 @@ final class AVHLSServer {
         return Data(out)
     }
 
-    /// init/分片 box 摘要进诊断日志：品牌、轨道编码、tfdt，下次失败有证据。
+    /// ftyp 品牌里的 DV 标记（dby1 等）换成 iso6：样本条目已改 hvc1，
+    /// 品牌还声明 DV 会让 AVPlayer 按 DV 路径验轨而拒。
+    static func sanitizeBrands(_ data: Data) -> Data {
+        var bytes = [UInt8](data)
+        guard bytes.count >= 16,
+              String(bytes: bytes[4..<8], encoding: .ascii) == "ftyp" else { return data }
+        let size = Int(bytes[0]) << 24 | Int(bytes[1]) << 16
+            | Int(bytes[2]) << 8 | Int(bytes[3])
+        guard size >= 16, size <= bytes.count else { return data }
+        var i = 8
+        while i + 4 <= size {
+            let brand = String(bytes: bytes[i..<i+4], encoding: .ascii) ?? ""
+            if ["dby1","dvhe","dvh1","dbyd"].contains(brand) {
+                bytes.replaceSubrange(i..<i+4, with: Array("iso6".utf8))
+            }
+            i += 4
+        }
+        return Data(bytes)
+    }
+
+    /// init/分片 box 摘要进诊断日志：品牌、样本条目及子 box、elst 明细、
+    /// mdhd timescale、tfhd 标志、trun 版本/首样本 cts，下次失败有证据。
     static func boxSummary(_ data: Data) -> String {
         let bytes = [UInt8](data)
         var parts: [String] = []
-        func walk(_ start: Int, _ end: Int, _ depth: Int) {
+        func u32(_ at: Int) -> Int {
+            bytes[at..<at+4].reduce(0) { ($0 << 8) | Int($1) }
+        }
+        func walk(_ start: Int, _ end: Int) {
             var i = start
             while i + 8 <= end {
-                var size = Int(bytes[i]) << 24 | Int(bytes[i+1]) << 16
-                    | Int(bytes[i+2]) << 8 | Int(bytes[i+3])
+                var size = u32(i)
                 let type = String(bytes: bytes[i+4..<i+8], encoding: .ascii) ?? "????"
                 var hdr = 8
                 if size == 1, i + 16 <= end {
@@ -377,26 +473,45 @@ final class AVHLSServer {
                 guard size >= hdr, i + size <= end else {
                     parts.append("\(type)?截断"); return
                 }
-                if type == "ftyp" || type == "styp" {
+                switch type {
+                case "ftyp", "styp":
                     let brands = String(bytes: bytes[i+8..<min(i+size, i+32)],
                                         encoding: .ascii) ?? ""
                     parts.append("\(type)[\(brands.filter { $0.isLetter || $0.isNumber })]")
-                } else if type == "tfdt", size >= 20 {
+                case "tfdt" where size >= 20:
                     let v = bytes[i+12..<i+20].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
                     parts.append("tfdt=\(v)")
-                } else if type == "tfhd", size >= 16 {
-                    let track = bytes[i+12..<i+16].reduce(0) { ($0 << 8) | Int($1) }
-                    parts.append("轨\(track)")
-                } else if ["hvc1","hev1","avc1","mp4a","hvcC","avcC","esds","sdtp","elst"].contains(type) {
+                case "tfhd" where size >= 16:
+                    let flags = bytes[i+9..<i+12].reduce(0) { ($0 << 8) | Int($1) }
+                    parts.append("轨\(u32(i+12)) tfhd=0x\(String(flags, radix: 16))")
+                case "trun" where size >= 16:
+                    let ver = bytes[i+8]
+                    let flags = bytes[i+9..<i+12].reduce(0) { ($0 << 8) | Int($1) }
+                    parts.append("trun v\(ver) 0x\(String(flags, radix: 16)) 样本\(u32(i+12))")
+                case "elst" where size >= 16:
+                    parts.append("elst(\(size)) 条目\(u32(i+12))")
+                case "mdhd" where size >= 24:
+                    let ver = bytes[i+8]
+                    let ts = ver == 1 && size >= 32 ? u32(i+28) : u32(i+20)
+                    parts.append("mdhd timescale=\(ts)")
+                case "hvc1","hev1","avc1","avc3","dvh1","dvhe","mp4a","ec-3","ac-3",
+                     "hvcC","avcC","esds","sdtp","dvcC","dvvC","dec3","dac3":
                     parts.append("\(type)(\(size))")
+                default:
+                    break
                 }
                 if ["moov","trak","mdia","minf","stbl","mvex","moof","traf","edts"].contains(type) {
-                    walk(i + hdr, i + size, depth + 1)
+                    walk(i + hdr, i + size)
+                } else if type == "stsd", size >= 16 {
+                    walk(i + 16, i + size)
+                } else if let childOff = sampleEntryChildOffset(bytes, i, type),
+                          i + childOff < i + size {
+                    walk(i + childOff, i + size)
                 }
                 i += size
             }
         }
-        walk(0, bytes.count, 0)
+        walk(0, bytes.count)
         return parts.joined(separator: " ")
     }
 
@@ -424,13 +539,20 @@ final class AVHLSServer {
         header += "\r\n"
         var payload = Data(header.utf8)
         if !headOnly { payload.append(body) }
-        // 1.06(12) AV -16041 嫌疑根因：旧写法 send 后在 contentProcessed
-        // 回调里立即 cancel()，contentProcessed 只表示数据交给传输层、
-        // 未必已送达，cancel 发 RST 会把还在途中的大分片/init 截断，
-        // AVPlayer 拿到残缺 fMP4 即解析失败。改 finalMessage+isComplete：
-        // 系统把数据全部发出后发 FIN 优雅关闭，不再手动 cancel。
+        // 1.06(12) 改 finalMessage+isComplete 优雅 FIN 后真机仍 -16041：
+        // 真正的截断源是连接没人保留——respond 的异步块在 send() 返回后
+        // 结束，NWConnection 随即释放被系统取消，几百 KB 的分片只送出
+        // 一部分 AVPlayer 就拿到残缺 mdat 解析失败。现连接在
+        // activeConnections 强保留，发送完成回调里才释放并记日志。
+        let byteCount = payload.count
         connection.send(content: payload, contentContext: .finalMessage,
-                        isComplete: true, completion: .contentProcessed { _ in })
+                        isComplete: true,
+                        completion: .contentProcessed { [weak self] error in
+            if let error {
+                PlaybackDiagnostics.log("HLS 发送失败 \(byteCount) 字节：\(error)")
+            }
+            self?.release(connection)
+        })
     }
 }
 
@@ -589,6 +711,12 @@ final class RemuxSession {
                     dir.appendingPathComponent("seg%05d.m4s").path, 0)
         av_dict_set(&muxOptions, "hls_playlist_type", "event", 0)
         av_dict_set(&muxOptions, "hls_flags", "independent_segments+temp_file", 0)
+        // CMAF 规范：init 不得带 edit list。默认 muxer 因 B 帧重排写
+        // elst（真机日志两轨 elst(40)），AVPlayer HLS 路径可能整轨拒。
+        // negative_cts_offsets 让首样本 pts 归零、cts 可为负（trun v1），
+        // use_editlist=0 不写 edts，A/V 同步靠 tfdt/cts 保住。
+        av_dict_set(&muxOptions, "hls_segment_options",
+                    "movflags=+negative_cts_offsets:use_editlist=0", 0)
         av_dict_set(&muxOptions, "start_number", "0", 0)
         let headerRet = avformat_write_header(output, &muxOptions)
         av_dict_free(&muxOptions)
@@ -607,12 +735,20 @@ final class RemuxSession {
         var baseSeconds: TimeInterval?
         var lastDts: [Int: Int64] = [:]
         var readError: Int32 = 0
+        var readRetries = 0
+        var writeSkips = 0
         while !isCancelled {
             let ret = av_read_frame(input, packet)
             if ret < 0 {
-                if ret != -541478725 { readError = ret } // AVERROR_EOF
-                break
+                if ret == -541478725 { break } // AVERROR_EOF 正常结束
+                // 源直链瞬时断流先重试几次，别一断就整集回退 KS
+                readRetries += 1
+                PlaybackDiagnostics.log("AV 拆封装读源错误 \(ret) 第\(readRetries)次")
+                if readRetries > 3 { readError = ret; break }
+                Thread.sleep(forTimeInterval: 1)
+                continue
             }
+            readRetries = 0
             defer { av_packet_unref(packet) }
             let inIndex = Int(packet.pointee.stream_index)
             guard let outIndex = streamMap[inIndex],
@@ -664,9 +800,17 @@ final class RemuxSession {
             packet.pointee.stream_index = Int32(outIndex)
             av_packet_rescale_ts(packet, inStream.pointee.time_base,
                                  outStream.pointee.time_base)
-            if av_interleaved_write_frame(output, packet) < 0 {
-                readError = -1
-                break
+            let writeRet = av_interleaved_write_frame(output, packet)
+            if writeRet < 0 {
+                // 单包被 muxer 拒（时间戳/音轨格式）跳过继续，别整集
+                // 回退；连续拒太多才判失败。旧逻辑一律记 -1 中断，
+                // 真机一集「拆封装读取中断 -1」就是这里。
+                writeSkips += 1
+                if writeSkips <= 3 || writeSkips % 50 == 0 {
+                    PlaybackDiagnostics.log("AV 拆封装写包被拒 \(writeRet) 流=\(inIndex) pts=\(packet.pointee.pts) dts=\(packet.pointee.dts) 累计\(writeSkips)")
+                }
+                if writeSkips > 200 { readError = writeRet; break }
+                continue
             }
             lock.lock()
             if mediaTime > generated { generated = mediaTime }
@@ -684,7 +828,13 @@ final class RemuxSession {
         if !isCancelled {
             _ = av_write_trailer(output)
             if readError != 0 {
-                fail("拆封装读取中断 \(readError)")
+                if readyFired {
+                    // 已起播后拆封装中断：playlist 已有分片+ENDLIST，
+                    // 让 AVPlayer 播完已有部分走重连逻辑，不直接回退。
+                    PlaybackDiagnostics.log("AV 拆封装中断 \(readError)（已起播，保留已有分片）")
+                } else {
+                    fail("拆封装读取中断 \(readError)")
+                }
             }
         }
     }
@@ -847,7 +997,9 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
                     self.fallback("系统 AV 不支持 \(AVProbe.codecName(video.codecId)) 编码，已自动切换 KSPlayer")
                     return
                 }
-                if let audio = result.audios.first(where: { AVProbe.audioSupported($0.codecId) }) {
+                if let audio = result.audios
+                    .filter({ AVProbe.audioSupported($0.codecId) })
+                    .min(by: { AVProbe.audioRank($0.codecId) < AVProbe.audioRank($1.codecId) }) {
                     self.chosenAudioStream = audio.streamIndex
                 }
                 self.mode = .remux
