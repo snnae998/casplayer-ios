@@ -1502,21 +1502,21 @@ struct SeriesDetailView: View {
         }
     }
 
-    /// 背景大图高度：按原图真实宽高比计算，横版图不裁两侧，
-    /// 竖版海报封顶 1.02 倍宽以免顶区过高。
+    /// 背景容器高度：横版图维持饱满高度区间（至少 width * 0.88），
+    /// 让标题、按钮和底部卡片落在合适位置；竖版海报封顶 1.02 倍宽。
     private func backdropImageHeight(width: CGFloat) -> CGFloat {
         let img = backdropImage ?? posterImage
             ?? ImageDiskCache.memoryImage(meta.posterURL ?? item.posterURL)
         guard let img, img.size.height > 0 else { return width * 0.98 }
         let aspect = img.size.width / img.size.height
         if aspect >= 1 {
-            return width / aspect
+            return max(width / aspect, width * 0.88)
         }
         return min(width * 1.02, width / aspect)
     }
 
-    /// 沉浸背景：清晰图按原比例完整显示，图下沿起 smoothstep 渐变淡出到页面底色，
-    /// 底层模糊填充保证宽屏两侧与缓冲带无硬边。
+    /// 沉浸背景：清晰图按原比例完整显示（不裁两侧/人脸），底层模糊填充
+    /// 保证宽屏两侧与下方缓冲高度无硬边，下沿起 smoothstep 渐变淡出到页面底色。
     private func immersiveBackdrop(width: CGFloat, contentWidth: CGFloat) -> some View {
         let imageHeight = backdropImageHeight(width: contentWidth)
         let height = imageHeight + 36
