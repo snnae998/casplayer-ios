@@ -142,6 +142,9 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
         return q
     }()
     private var lastReport: TimeInterval = -10
+    /// 最近一次真实进度/总时长（判真播完用，防 EOF 时 time-pos 跳集尾污染）。
+    private var lastCurrent: TimeInterval = 0
+    private var lastTotal: TimeInterval = 0
     private var pendingStart: TimeInterval = 0
     private var destroyed = false
 
@@ -251,6 +254,8 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
         control?.total = 0
         control?.isPlaying = true
         lastReport = -10
+        lastCurrent = startTime
+        lastTotal = 0
         command("loadfile", args: [url.absoluteString, "replace"])
         setRate(PlaybackPrefs.defaultRate)
     }
@@ -359,6 +364,17 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                         switch name {
                         case "time-pos":
                             let current = doubleValue
+                            // 直链中途断流 EOF 时 mpv 的 time-pos 会跳到
+                            // duration（与 KS 伪造集尾回调同症）：播到
+                            // 10 分钟报 33:52，进度存成集尾、播完判定
+                            // 误判跳下一集。真播完 time-pos 逐步逼近集尾，
+                            // 一帧跳 >20 秒直达集尾即伪造，整帧丢弃保留
+                            // 断流前真实进度，end-file 按真实进度判提前结束。
+                            if self.lastTotal > 0, current >= self.lastTotal - 1,
+                               current - self.lastCurrent > 20 {
+                                break
+                            }
+                            self.lastCurrent = current
                             control.current = current
                             if current - self.lastReport >= 5
                                 || (control.total > 0 && control.total - current < 5) {
@@ -367,7 +383,7 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                             }
                         case "duration":
                             let total = doubleValue
-                            if total > 0 { control.total = total }
+                            if total > 0 { control.total = total; self.lastTotal = total }
                         case "pause":
                             control.isPlaying = !(flagValue > 0)
                         default: break
@@ -391,7 +407,15 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                         guard let self, !self.destroyed else { return }
                         if reason == MPVConst.endReasonEOF {
                             self.control?.isPlaying = false
-                            self.onEnded?()
+                            // 真播完判定：真实进度须贴近总时长。提前 EOF
+                            // = 直链断流，走错误重连续播本集，不跳下一集。
+                            if self.lastTotal > 0, self.lastCurrent > 0,
+                               (self.lastCurrent >= self.lastTotal - 15
+                                || self.lastCurrent >= self.lastTotal * 0.98) {
+                                self.onEnded?()
+                            } else {
+                                self.onError?()
+                            }
                         } else if reason == MPVConst.endReasonError {
                             self.control?.isPlaying = false
                             self.onError?()
