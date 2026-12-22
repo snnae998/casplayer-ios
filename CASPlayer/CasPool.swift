@@ -28,6 +28,19 @@ struct CasPoolConfig {
     static func resetBase() {
         UserDefaults.standard.removeObject(forKey: baseKey)
     }
+    /// 授权页地址改写到配置域名：片池换域名后服务器返回的
+    /// verification_uri 是 http://caspool.339669.xyz/device（反代后
+    /// 后端只看到 http），http 页登录表单提交后 Secure cookie 不落、
+    /// 跳转回 /device 仍未登录，表现为授权页无法登陆。强制用配置
+    /// base 的 scheme/host/port，只保留服务器给的 path/query。
+    static func verificationURL(from text: String) -> URL? {
+        guard var comps = URLComponents(string: text) else { return nil }
+        let b = base
+        comps.scheme = b.scheme
+        comps.host = b.host
+        comps.port = b.port
+        return comps.url
+    }
     static let clientID = "csc_MLk_VnQYHUHJggUcwK9c4w"
     static let scopes = "catalog:read issues:write quota:read"
 }

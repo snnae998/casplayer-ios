@@ -508,7 +508,10 @@ struct AuthView: View {
         do {
             let device = try await CasPool.shared.requestDeviceCode()
             userCode = device.user_code
-            verifyURL = URL(string: device.verification_uri_complete ?? device.verification_uri)
+            // 服务器返回的授权地址是 http（反代后后端只看到 http），
+            // http 页登录 cookie 不落无法登陆；改写到配置域名 https。
+            verifyURL = CasPoolConfig.verificationURL(
+                from: device.verification_uri_complete ?? device.verification_uri)
             status = "等待你在网页同意授权（10 分钟内有效）…"
             let deadline = Date().addingTimeInterval(TimeInterval(device.expires_in))
             let interval = UInt64(max(device.interval ?? 5, 3)) * 1_000_000_000
