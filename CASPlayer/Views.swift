@@ -801,6 +801,9 @@ struct SeriesDetailView: View {
     /// 迟到替换时容器高度不再重算，避免「刚进正常、等一会放大截掉」
     /// （1.07 真机《火场追凶》：迟到图按新比例 fill 进近方形容器裁两侧人脸）。
     @State private var lockedBackdropAspect: CGFloat?
+    /// 背景图下沿以下的渐变延展高度：清晰图完整显示后，图底条带延展
+    /// + 长渐变淡出到页面底色，铺满标题区、无硬边模糊带（1.07 真机）。
+    private static let backdropExtension: CGFloat = 170
     @State private var showSearch = false
     @StateObject private var searchState = AppState()
     /// 集卡片翻页锚点（左右箭头按页滚动横向卡片）。
@@ -1458,7 +1461,7 @@ struct SeriesDetailView: View {
         // 平段盖过大图容器底边），否则页面渐变在该高度已变浅、与 scrim
         // 底端色不一致，容器下沿露一条可见分界。平段之后再渐变到 bottom。
         // 按窗口尺寸算（iPad 分屏/台前调度窗口≠屏幕，用 UIScreen 会算错平段）
-        let backdropBottom = backdropImageHeight(width: min(windowWidth, 760)) + 36
+        let backdropBottom = backdropImageHeight(width: min(windowWidth, 760)) + Self.backdropExtension
         let flat = min(0.85, max(0.55, (backdropBottom + 60) / max(windowHeight, 1)))
         // 平段之后用 smoothstep 采样过渡到底色，平段末端斜率为 0，
         // 不在过渡起点留折线
@@ -1528,29 +1531,46 @@ struct SeriesDetailView: View {
     /// 沉浸背景：清晰图铺满到顶，图下沿起渐变淡出到页面底色，
     /// 剧名/副标题/年份压在这段渐变上（header 高度与之对齐），
     /// 图与标题之间不留模糊空区、无断层。
+    /// 取图底部条带（延展层用）：横版图完整显示后下沿是硬边，
+    /// 把底部条带拉长模糊延展到标题区，再长渐变淡出，过渡自然无痕。
+    private func bottomStripImage(_ image: UIImage, fraction: CGFloat) -> UIImage? {
+        guard image.imageOrientation == .up, let cg = image.cgImage else { return nil }
+        let stripH = Int(CGFloat(cg.height) * fraction)
+        guard stripH > 0, stripH < cg.height else { return nil }
+        let rect = CGRect(x: 0, y: cg.height - stripH, width: cg.width, height: stripH)
+        guard let cropped = cg.cropping(to: rect) else { return nil }
+        return UIImage(cgImage: cropped, scale: image.scale, orientation: .up)
+    }
+
     private func immersiveBackdrop(width: CGFloat, contentWidth: CGFloat) -> some View {
         let imageHeight = backdropImageHeight(width: contentWidth)
-        // 渐变段占大图下部约三成：图下部渐渐融入主色底色（参考图式），
-        // 不是硬边切断，也不是图外大片渐变空区；标题紧跟图下沿
-        let height = imageHeight + 36
-        let imageBottom = imageHeight / height
-        // 多段平滑曲线（smoothstep 近似）淡出：单段线性+中途跳变会在
-        // 衔接处留可见分界/色带，参考图是图下部渐渐融入底色无痕
-        let fadeStart = max(imageBottom - 0.20, 0) // (20) 真机《火场追凶》: 0.44 淡出段太长, 海报下半被粉色渐变洗掉; 只在底部两成淡出, 标题压渐变尾部
-        // mask 与 scrim 用同一条 smoothstep 曲线且 alpha 严格互补
-        // （scrim = 1 - mask），合成结果恒为 图*a + 底色*(1-a)；
-        // 两条曲线不互补会在过渡带叠出色带。smoothstep 两端斜率为 0，
-        // fade 起点与容器底边都没有斜率突变，不留横线。28 段采样
-        // 避免分段线性折点。
+        // 容器 = 清晰图高 + 渐变延展段，铺满标题区；旧版图 fill 进
+        // 高容器靠长渐变过渡自然但截两侧人脸，1.07(1) fit 完整显示
+        // 却在图下沿露硬边模糊带。现版：图 fit 完整显示，图底条带
+        // 拉长模糊延展接住下沿，长渐变淡出到页面底色，两头都占。
+        let height = imageHeight + Self.backdropExtension
+        let clearImage = backdropImage ?? posterImage
+        let clearAspect: CGFloat = clearImage.flatMap {
+            $0.size.height > 0 ? $0.size.width / $0.size.height : nil
+        } ?? 1
+        // 清晰图实际下沿：横版 fit 按宽算高；竖版 fill 铺满容器无下沿
+        let edgeY: CGFloat = clearAspect >= 1
+            ? min(imageHeight, contentWidth / clearAspect) : height
+        // 渐变从图下沿上方 80pt 起、到容器底结束（约 250pt 长段，
+        // smoothstep 两端斜率 0），标题压在渐变中段，图下部渐渐
+        // 融入底色如旧版，但人脸在渐变段上方不受影响。
+        let fadeStart = max(edgeY - 80, height * 0.38) / height
+        // mask 与 scrim 同一条 smoothstep 曲线且 alpha 严格互补
+        // （scrim = 1 - mask），合成恒为 图*a + 底色*(1-a)，不叠色带。
         let steps = 28
         var maskStops: [Gradient.Stop] = [.init(color: .white, location: 0)]
         var scrimStops: [Gradient.Stop] = [.init(color: .clear, location: 0)]
         for i in 0...steps {
             let f = Double(i) / Double(steps)
-            let s = f * f * (3 - 2 * f)  // smoothstep
+            let sm = f * f * (3 - 2 * f)
             let location = fadeStart + (1 - fadeStart) * CGFloat(f)
-            maskStops.append(.init(color: .white.opacity(1 - s), location: location))
-            scrimStops.append(.init(color: pageTopColor.opacity(s), location: location))
+            maskStops.append(.init(color: .white.opacity(1 - sm), location: location))
+            scrimStops.append(.init(color: pageTopColor.opacity(sm), location: location))
         }
         let fadeMask = LinearGradient(stops: maskStops,
                                       startPoint: .top, endPoint: .bottom)
@@ -1564,34 +1584,39 @@ struct SeriesDetailView: View {
             .blur(radius: 22)
             .clipped()
             .overlay(Color.black.opacity(0.25))
-            // 清晰层只用已预加载的 UIImage（海报/TMDB 背景），不用
-            // CachedAsyncImage 迟到上图：旧版迟到图 scaledToFill 进
-            // 近方形容器，横版图被放大裁掉两侧人脸（1.07 真机）。
-            // 横版 fit 完整显示不裁主体；竖版 fill 铺满宽只裁底部。
-            // 容器比例已锁定，替换图只淡入不改尺寸。限宽居中
-            // （iPad 不全宽拉伸），两侧由下方全宽模糊层填充，无硬边。
-            if let clearImage = backdropImage ?? posterImage {
-                let clearAspect = clearImage.size.height > 0
-                    ? clearImage.size.width / clearImage.size.height : 1
+            if let clearImage {
+                // 延展层（仅横版）：底部 22% 条带从其原位起拉长到容器
+                // 底并模糊，清晰图盖住条带上部，图下沿以下由延展层
+                // 无缝续上（同图同色），再被长渐变淡出，无硬边。
+                if clearAspect >= 1, let strip = bottomStripImage(clearImage, fraction: 0.22) {
+                    let stripPt = edgeY * 0.22
+                    Image(uiImage: strip).resizable()
+                        .frame(width: contentWidth + 24,
+                               height: height - (edgeY - stripPt))
+                        .blur(radius: 10)
+                        .offset(y: edgeY - stripPt)
+                }
+                // 清晰层只用已预加载的 UIImage：横版 fit 完整显示不裁
+                // 主体；竖版 fill 铺满宽只裁底部。容器比例已锁定，
+                // 替换图只淡入不改尺寸。限宽居中（iPad 不全宽拉伸），
+                // 两侧由全宽模糊层填充。
                 Group {
                     if clearAspect >= 1 {
                         Image(uiImage: clearImage).resizable().scaledToFit()
+                            .frame(width: contentWidth, height: edgeY)
                     } else {
                         Image(uiImage: clearImage).resizable().scaledToFill()
+                            .frame(width: contentWidth, height: height, alignment: .top)
                     }
                 }
-                .frame(width: contentWidth, height: height, alignment: .top)
                 .clipped()
                 .transition(.opacity)
             }
         }
-        // 遮罩只加在整个背景容器上：各层高度一致、淡出曲线对齐，
-        // 不再因层高不同在图下沿留硬线/色带；scrim 叠在遮罩之上同色收尾
         .frame(width: width, height: height)
+        .clipped()
         .mask(fadeMask)
         .overlay(scrim.frame(width: width, height: height))
-        // 不对 imageHeight 做动画：比例锁定前的一次收紧直接落位，
-        // 不演「慢慢放大」的缩放过程
     }
 
     /// 头图占位：高度与背景清晰图对齐（略收 6pt），标题随即压进
