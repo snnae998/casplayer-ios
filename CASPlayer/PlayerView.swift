@@ -45,22 +45,31 @@ final class PlayerControl: ObservableObject {
     weak var vc: PlayerEngine?
 
     func togglePlay() {
+        PlaybackDiagnostics.log("控件 \(isPlaying ? "暂停" : "播放") 进度=\(Int(current))s")
         if isPlaying { vc?.pausePlayback() } else { vc?.resumePlayback() }
         isPlaying.toggle()
     }
     func seek(to time: TimeInterval) {
+        PlaybackDiagnostics.log("控件 seek \(Int(current))s -> \(Int(time))s")
         vc?.seekPlayback(to: time)
         current = time
         updateNowPlaying(force: true)
     }
     func setRate(_ value: Double) {
+        PlaybackDiagnostics.log("控件 倍速 \(value)x 进度=\(Int(current))s")
         rate = value
         vc?.setPlaybackRate(Float(value))
     }
     func audioTracks() -> [(name: String, enabled: Bool)] { vc?.audioTrackList() ?? [] }
-    func selectAudio(_ index: Int) { vc?.selectAudioTrack(index) }
+    func selectAudio(_ index: Int) {
+        PlaybackDiagnostics.log("控件 切音轨 #\(index)")
+        vc?.selectAudioTrack(index)
+    }
     func subtitles() -> [(name: String, selected: Bool)] { vc?.subtitleList() ?? [] }
-    func selectSubtitle(_ index: Int?) { vc?.selectSubtitle(index) }
+    func selectSubtitle(_ index: Int?) {
+        PlaybackDiagnostics.log("控件 切字幕 \(index.map(String.init) ?? "关")")
+        vc?.selectSubtitle(index)
+    }
 
     // MARK: - 系统集成（双内核统一：远程命令/Now Playing/中断/耳机拔出）
     // KS 自带远程命令已关（options.registerRemoteControll=false），mpv 本来
@@ -89,6 +98,12 @@ final class PlayerControl: ObservableObject {
             observers.append(center.addObserver(
                 forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
             ) { [weak self] note in self?.handleRouteChange(note) })
+            // KS PiP 控件/进出经 patch-ks 发通知过来记日志（KS 模块够不到诊断类）
+            observers.append(center.addObserver(
+                forName: Notification.Name("casplayer.ks.pip"), object: nil, queue: .main
+            ) { note in
+                PlaybackDiagnostics.log("KS PiP \(note.userInfo?["event"] as? String ?? "?")")
+            })
         }
         updateNowPlaying(force: true)
     }
@@ -220,6 +235,7 @@ final class PlayerControl: ObservableObject {
         guard let value = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
               AVAudioSession.RouteChangeReason(rawValue: value) == .oldDeviceUnavailable
         else { return }
+        PlaybackDiagnostics.log("耳机拔出/蓝牙断开，暂停防外放")
         // 耳机拔出/蓝牙断开：暂停防外放
         if isPlaying { vc?.pausePlayback(); isPlaying = false; updateNowPlaying(force: true) }
     }
@@ -246,6 +262,7 @@ struct PlayerView: UIViewControllerRepresentable {
         // 设置页选内核：默认 KSPlayer；iOS 16+ 可选 mpv，系统 AV 全版本，
         // iOS 15 选 mpv 强制 KSPlayer（PlaybackPrefs.engine 已门控）
         let selected = engineOverride ?? PlaybackPrefs.engine
+        PlaybackDiagnostics.log("播放器创建 内核=\(selected)\(engineOverride != nil ? "（强制）" : "") 起点=\(Int(startTime))s 直链=\(PlaybackDiagnostics.masked(url))")
         let engine: PlayerEngine & UIViewController
         switch selected {
         case "mpv": engine = MPVPlayerViewController()
@@ -291,6 +308,7 @@ struct PlayerView: UIViewControllerRepresentable {
         if let av = engine as? AVPlayerViewController { av.onFallbackToKS = onFallbackToKS }
         wireSystemIntegration()
         if engine.mediaURL != url {
+            PlaybackDiagnostics.log("播放器换链/切集 起点=\(Int(startTime))s 直链=\(PlaybackDiagnostics.masked(url))")
             engine.startTime = startTime
             engine.load(url: url, title: title)
         }
