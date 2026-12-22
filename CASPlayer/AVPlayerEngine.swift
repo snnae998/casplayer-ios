@@ -10,8 +10,15 @@ import Libavutil
 // 系统 AV 内核（1.06(11) 新增，第三内核）：AVPlayer/AVPlayerLayer 原生播放，
 // 画中画/锁屏/Now Playing/AirPlay/后台音频走应用层统一接线（PlayerControl）。
 // 系统认的容器（mp4/mov/m4v/ts 等）直链直播；MKV 等系统不认的容器用
-// FFmpeg 拆封装（remux 无损转包）成本地 fMP4 流喂 AVPlayer；
+// FFmpeg 拆封装（remux 无损转包）成本地 HLS fMP4 分片喂 AVPlayer；
 // 编码系统不认（AV1/VP9 等）自动回退 KSPlayer 并提示，不卡死不黑屏。
+//
+// 1.06(11) 真机全播不了、约 2 秒回退 KS 的根因：(11) 把拆封装做成
+// 无 Content-Length、无 Range 支持的 HTTP 渐进 fMP4 流（empty_moov）。
+// AVFoundation 的 MP4 渐进播放路径要求服务器支持 byte-range 且能探到
+// 文件长度/ moov 位置，对这种流 item 立即 failed（不是超时），触发回退。
+// AVPlayer 原生支持的 fMP4 播法是 HLS（EXT-X-MAP + m4s 分片），故 (12)
+// 改本地 HLS 服务：分片落临时目录，HTTP 带 Content-Length/Range 伺服。
 
 private let avUserAgent =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
@@ -44,7 +51,9 @@ enum AVProbe {
         return String(cString: cstr)
     }
 
-    static func openInput(_ url: URL) -> UnsafeMutablePointer<AVFormatContext>? {
+    /// 返回 (上下文, FFmpeg 错误码)；错误码进回退提示，方便真机定位。
+    static func openInput(_ url: URL)
+        -> (UnsafeMutablePointer<AVFormatContext>?, Int32) {
         avformat_network_init()
         var ctx: UnsafeMutablePointer<AVFormatContext>?
         var options: OpaquePointer?
@@ -55,17 +64,19 @@ enum AVProbe {
         av_dict_set(&options, "reconnect_delay_max", "5", 0)
         let ret = avformat_open_input(&ctx, url.absoluteString, nil, &options)
         av_dict_free(&options)
-        guard ret >= 0, let ctx else { return nil }
-        guard avformat_find_stream_info(ctx, nil) >= 0 else {
+        guard ret >= 0, let ctx else { return (nil, ret) }
+        let infoRet = avformat_find_stream_info(ctx, nil)
+        guard infoRet >= 0 else {
             var c: UnsafeMutablePointer<AVFormatContext>? = ctx
             avformat_close_input(&c)
-            return nil
+            return (nil, infoRet)
         }
-        return ctx
+        return (ctx, 0)
     }
 
-    static func probe(_ url: URL) -> AVProbeResult? {
-        guard let ctx = openInput(url) else { return nil }
+    static func probe(_ url: URL) -> (AVProbeResult?, Int32) {
+        let (opened, error) = openInput(url)
+        guard let ctx = opened else { return (nil, error) }
         defer {
             var c: UnsafeMutablePointer<AVFormatContext>? = ctx
             avformat_close_input(&c)
@@ -101,7 +112,7 @@ enum AVProbe {
                 break
             }
         }
-        return result
+        return (result, 0)
     }
 
     static func metadataValue(_ dict: OpaquePointer?, _ key: String) -> String? {
@@ -111,16 +122,33 @@ enum AVProbe {
     }
 }
 
-/// 本地拆封装流服务器：127.0.0.1 随机端口，AVPlayer 拉
-/// /stream.mp4?start=<秒>&audio=<流序号> 时现场 remux 成 fMP4 推送。
-/// seek = 换 start 重新拉流（时间轴偏移由播放器层记账）。
-final class AVRemuxServer {
+/// 本地 HLS 拆封装服务：127.0.0.1 随机端口，FFmpeg 现场 remux 成
+/// fMP4 HLS 分片落临时目录，AVPlayer 拉 index.m3u8 原生播放
+/// （画中画快进/暂停、锁屏、进度都走系统 HLS 路径）。
+/// seek 到已生成范围外 = 换 start 重开会话（新 playlist 路径防缓存）。
+final class AVHLSServer {
     private var listener: NWListener?
     private(set) var port: UInt16 = 0
-    var sourceURL: URL?
-    private let queue = DispatchQueue(label: "casplayer.avremux", qos: .userInitiated)
-    private var sessions: [ObjectIdentifier: RemuxSession] = [:]
+    private let queue = DispatchQueue(label: "casplayer.avhls", qos: .userInitiated)
     private let lock = NSLock()
+    private var session: RemuxSession?
+    private var sessionDir: URL?
+    private var sessionToken = ""
+    /// 当前播放位置（相对会话时间轴），拆封装据此限速防整集预下载。
+    private var playbackRelative: TimeInterval = 0
+
+    var generatedDuration: TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return session?.generatedDuration ?? 0
+    }
+
+    func notePlayback(relative: TimeInterval) {
+        lock.lock(); playbackRelative = relative; lock.unlock()
+    }
+    var currentPlaybackRelative: TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return playbackRelative
+    }
 
     func start() -> Bool {
         if listener != nil { return port > 0 }
@@ -146,79 +174,175 @@ final class AVRemuxServer {
     }
 
     func stop() {
-        lock.lock()
-        let active = Array(sessions.values)
-        sessions.removeAll()
-        lock.unlock()
-        active.forEach { $0.cancel() }
+        cancelSession()
         listener?.cancel()
         listener = nil
         port = 0
     }
 
-    func streamURL(start: TimeInterval, audioStream: Int) -> URL? {
-        guard port > 0 else { return nil }
-        return URL(string:
-            "http://127.0.0.1:\(port)/stream.mp4?start=\(start)&audio=\(audioStream)&n=\(Int.random(in: 0..<1_000_000))")
+    func cancelSession() {
+        lock.lock()
+        let old = session
+        let oldDir = sessionDir
+        session = nil
+        sessionDir = nil
+        sessionToken = ""
+        playbackRelative = 0
+        lock.unlock()
+        old?.cancel()
+        if let oldDir {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
+                try? FileManager.default.removeItem(at: oldDir)
+            }
+        }
+    }
+
+    /// 开新拆封装会话，返回 playlist URL；旧会话立即取消。
+    func beginSession(source: URL, start: TimeInterval, audioStream: Int,
+                      onActualStart: @escaping (TimeInterval) -> Void,
+                      onError: @escaping (String) -> Void) -> URL? {
+        guard start(), port > 0 else { return nil }
+        cancelSession()
+        let token = UUID().uuidString.prefix(8).lowercased()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("casplayer-hls-\(token)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+        let session = RemuxSession(server: self, source: source, start: start,
+                                   audioStream: audioStream, dir: dir,
+                                   onActualStart: onActualStart, onError: onError)
+        lock.lock()
+        self.session = session
+        self.sessionDir = dir
+        self.sessionToken = String(token)
+        self.playbackRelative = 0
+        lock.unlock()
+        session.run()
+        return URL(string: "http://127.0.0.1:\(port)/\(token)/index.m3u8")
     }
 
     private func handle(_ connection: NWConnection) {
         connection.start(queue: queue)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
-            guard let self, let data,
-                  let request = String(data: data, encoding: .utf8),
-                  let source = self.sourceURL else {
-                connection.cancel()
+        receiveRequest(connection, buffer: Data())
+    }
+
+    private func receiveRequest(_ connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, isComplete, error in
+            guard let self else { connection.cancel(); return }
+            var buffer = buffer
+            if let data { buffer.append(data) }
+            let text = String(data: buffer, encoding: .utf8) ?? ""
+            if text.contains("\r\n\r\n") || isComplete || error != nil || buffer.count > 65536 {
+                self.respond(connection, request: text)
+            } else {
+                self.receiveRequest(connection, buffer: buffer)
+            }
+        }
+    }
+
+    private func respond(_ connection: NWConnection, request: String) {
+        let lines = request.split(separator: "\r\n").map(String.init)
+        let firstLine = lines.first ?? ""
+        let path = firstLine.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+        var rangeHeader: String?
+        for line in lines.dropFirst() where line.lowercased().hasPrefix("range:") {
+            rangeHeader = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+        }
+        // 路径 /<token>/<file>，token 不符（旧会话）直接 404 防串话
+        let parts = path.split(separator: "/").map(String.init)
+        lock.lock()
+        let token = sessionToken
+        let dir = sessionDir
+        lock.unlock()
+        guard parts.count == 2, parts[0] == token, let dir,
+              !parts[1].contains("..") else {
+            send(connection, status: "404 Not Found", type: "text/plain", body: Data())
+            return
+        }
+        let file = dir.appendingPathComponent(parts[1])
+        let type: String
+        if parts[1].hasSuffix(".m3u8") { type = "application/vnd.apple.mpegurl" }
+        else if parts[1].hasSuffix(".mp4") { type = "video/mp4" }
+        else { type = "video/iso.segment" }
+        // playlist/init/分片可能还没写出：等文件出现（拆封装在后台跑）
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { connection.cancel(); return }
+            var data: Data?
+            for _ in 0..<200 {
+                if let d = try? Data(contentsOf: file), !d.isEmpty { data = d; break }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            guard let data else {
+                self.send(connection, status: "404 Not Found", type: "text/plain", body: Data())
                 return
             }
-            let firstLine = request.split(separator: "\r\n").first.map(String.init) ?? ""
-            let path = firstLine.split(separator: " ").dropFirst().first.map(String.init) ?? ""
-            var start: TimeInterval = 0
-            var audioStream = -1
-            if let comps = URLComponents(string: path) {
-                for item in comps.queryItems ?? [] {
-                    if item.name == "start" { start = Double(item.value ?? "0") ?? 0 }
-                    if item.name == "audio" { audioStream = Int(item.value ?? "-1") ?? -1 }
-                }
+            if let rangeHeader, let (lo, hi) = Self.parseRange(rangeHeader, total: data.count) {
+                let slice = data.subdata(in: lo..<(hi + 1))
+                self.send(connection, status: "206 Partial Content", type: type,
+                          body: slice, contentRange: "bytes \(lo)-\(hi)/\(data.count)")
+            } else {
+                self.send(connection, status: "200 OK", type: type, body: data)
             }
-            let header = "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n"
-            let session = RemuxSession(connection: connection, source: source,
-                                       start: start, audioStream: audioStream)
-            self.lock.lock()
-            self.sessions[ObjectIdentifier(session)] = session
-            self.lock.unlock()
-            connection.send(content: Data(header.utf8), completion: .contentProcessed { _ in
-                session.run { [weak self] in
-                    guard let self else { return }
-                    self.lock.lock()
-                    self.sessions.removeValue(forKey: ObjectIdentifier(session))
-                    self.lock.unlock()
-                }
-            })
         }
+    }
+
+    private static func parseRange(_ header: String, total: Int) -> (Int, Int)? {
+        guard header.hasPrefix("bytes=") else { return nil }
+        let spec = header.dropFirst(6).split(separator: "-")
+        guard spec.count == 2 else { return nil }
+        let lo = Int(spec[0]) ?? 0
+        let hi = spec[1].isEmpty ? total - 1 : min(Int(spec[1]) ?? total - 1, total - 1)
+        guard lo >= 0, lo < total, hi >= lo else { return nil }
+        return (lo, hi)
+    }
+
+    private func send(_ connection: NWConnection, status: String, type: String,
+                      body: Data, contentRange: String? = nil) {
+        var header = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\n"
+        header += "Content-Length: \(body.count)\r\nAccept-Ranges: bytes\r\n"
+        header += "Cache-Control: no-store\r\nConnection: close\r\n"
+        if let contentRange { header += "Content-Range: \(contentRange)\r\n" }
+        header += "\r\n"
+        var payload = Data(header.utf8)
+        payload.append(body)
+        connection.send(content: payload, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
     }
 }
 
-/// 一次拆封装推送：读源直链包 -> fMP4 muxer -> socket。
-/// 写回调同步等发送完成做背压，连接断开/seek 重拉即停。
+/// 一次拆封装：读源直链包 -> HLS fMP4 muxer -> 临时目录分片。
+/// 限速：生成领先播放位置 180 秒就暂停读取，防整集预下载烧流量；
+/// 连接断开/seek 重开即停。
 final class RemuxSession {
-    private let connection: NWConnection
+    private weak var server: AVHLSServer?
     private let source: URL
     private let start: TimeInterval
     private let audioStream: Int
+    private let dir: URL
+    private let onActualStart: (TimeInterval) -> Void
+    private let onError: (String) -> Void
     private var cancelled = false
+    private var generated: TimeInterval = 0
     private let lock = NSLock()
 
-    init(connection: NWConnection, source: URL, start: TimeInterval, audioStream: Int) {
-        self.connection = connection
+    init(server: AVHLSServer, source: URL, start: TimeInterval, audioStream: Int,
+         dir: URL, onActualStart: @escaping (TimeInterval) -> Void,
+         onError: @escaping (String) -> Void) {
+        self.server = server
         self.source = source
         self.start = start
         self.audioStream = audioStream
+        self.dir = dir
+        self.onActualStart = onActualStart
+        self.onError = onError
     }
 
     func cancel() {
         lock.lock(); cancelled = true; lock.unlock()
-        connection.cancel()
     }
 
     private var isCancelled: Bool {
@@ -226,39 +350,32 @@ final class RemuxSession {
         return cancelled
     }
 
-    /// AVIO 写回调：同步发送，失败返回 -1 让 muxer 停。
-    fileprivate func write(_ buffer: UnsafePointer<UInt8>, _ size: Int32) -> Int32 {
-        if isCancelled { return -1 }
-        let data = Data(bytes: buffer, count: Int(size))
-        let done = DispatchSemaphore(value: 0)
-        var ok = true
-        connection.send(content: data, completion: .contentProcessed { error in
-            ok = error == nil
-            done.signal()
-        })
-        // 背压等待；连接被取消时 send 回调带 error 返回，不会永久挂
-        if done.wait(timeout: .now() + 30) == .timedOut { return -1 }
-        return ok ? size : -1
+    var generatedDuration: TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return generated
     }
 
-    func run(completion: @escaping () -> Void) {
+    func run() {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            defer {
-                connection.cancel()
-                completion()
-            }
             remux()
         }
     }
 
+    private func fail(_ reason: String) {
+        if !isCancelled { onError(reason) }
+    }
+
     private func remux() {
-        guard let input = AVProbe.openInput(source) else { return }
+        let (opened, openError) = AVProbe.openInput(source)
+        guard let input = opened else {
+            fail("拆封装打开源失败 \(openError)")
+            return
+        }
         defer {
             var c: UnsafeMutablePointer<AVFormatContext>? = input
             avformat_close_input(&c)
         }
-        // 选流：第一条视频 + 指定/第一条可播音频 + mov_text 字幕（其余不进 fMP4）
-        var streamMap: [Int: Int] = [:] // 输入序号 -> 输出序号
+        // 选流：第一条可播视频 + 指定/第一条可播音频（字幕不进 fMP4）
         var videoIndex = -1
         var chosenAudio = -1
         for i in 0..<Int(input.pointee.nb_streams) {
@@ -273,8 +390,11 @@ final class RemuxSession {
                 else if chosenAudio < 0, audioStream < 0 { chosenAudio = i }
             }
         }
-        guard videoIndex >= 0 else { return }
-        if chosenAudio < 0 { // 指定音轨不可用时退第一条可播音频
+        guard videoIndex >= 0 else {
+            fail("拆封装无可播视频流")
+            return
+        }
+        if chosenAudio < 0 {
             for i in 0..<Int(input.pointee.nb_streams) {
                 guard let stream = input.pointee.streams?[i] else { continue }
                 let par = stream.pointee.codecpar.pointee
@@ -284,33 +404,16 @@ final class RemuxSession {
             }
         }
 
+        let playlistPath = dir.appendingPathComponent("index.m3u8").path
         var output: UnsafeMutablePointer<AVFormatContext>?
-        guard avformat_alloc_output_context2(&output, nil, "mp4", nil) >= 0,
-              let output else { return }
-        defer { avformat_free_context(output) }
-
-        // 自定义 AVIO 把 muxer 输出直推 socket
-        let ioBufferSize: Int32 = 65536
-        guard let ioBuffer = av_malloc(Int(ioBufferSize))?.assumingMemoryBound(to: UInt8.self)
-        else { return }
-        let opaque = Unmanaged.passUnretained(self).toOpaque()
-        guard let avio = avio_alloc_context(ioBuffer, ioBufferSize, 1, opaque, nil,
-            { opaque, buffer, size -> Int32 in
-                guard let opaque, let buffer else { return -1 }
-                let session = Unmanaged<RemuxSession>.fromOpaque(opaque).takeUnretainedValue()
-                return session.write(buffer, size)
-            }, nil) else {
-            av_free(ioBuffer)
+        guard avformat_alloc_output_context2(&output, nil, "hls", playlistPath) >= 0,
+              let output else {
+            fail("拆封装 muxer 创建失败")
             return
         }
-        output.pointee.pb = avio
-        defer {
-            // avio 上下文与缓冲手动释放（muxer 不接管自定义 pb）
-            avio_flush(avio)
-            var avioPtr: UnsafeMutablePointer<AVIOContext>? = avio
-            avio_context_free(&avioPtr)
-        }
+        defer { avformat_free_context(output) }
 
+        var streamMap: [Int: Int] = [:]
         for i in 0..<Int(input.pointee.nb_streams) {
             guard i == videoIndex || i == chosenAudio,
                   let inStream = input.pointee.streams?[i],
@@ -318,64 +421,132 @@ final class RemuxSession {
             avcodec_parameters_copy(outStream.pointee.codecpar, inStream.pointee.codecpar)
             let codecId = inStream.pointee.codecpar.pointee.codec_id
             if codecId == AV_CODEC_ID_HEVC {
-                // hvc1 标签 AVPlayer 才认 HEVC/DV（hev1 会被拒或降级）
+                // hvc1 标签 AVPlayer 才认 HEVC（hev1 会被拒或降级）
                 outStream.pointee.codecpar.pointee.codec_tag = 0x31637668
             } else {
                 outStream.pointee.codecpar.pointee.codec_tag = 0
             }
             streamMap[i] = Int(outStream.pointee.index)
         }
-        guard streamMap[videoIndex] != nil else { return }
+        guard streamMap[videoIndex] != nil else {
+            fail("拆封装视频流映射失败")
+            return
+        }
 
-        // seek 到目标时间前最近关键帧，时间轴整体平移到 0 起
+        // seek 到目标时间前最近关键帧
         if start > 1, let vStream = input.pointee.streams?[videoIndex] {
             let tb = vStream.pointee.time_base
             let ts = Int64(start * Double(tb.den) / Double(max(tb.num, 1)))
             _ = av_seek_frame(input, Int32(videoIndex), ts, AVSEEK_FLAG_BACKWARD)
         }
 
+        var pb: UnsafeMutablePointer<AVIOContext>?
+        let ioRet = avio_open(&pb, playlistPath, AVIO_FLAG_WRITE)
+        guard ioRet >= 0, let pb else {
+            fail("拆封装 playlist 打开失败 \(ioRet)")
+            return
+        }
+        output.pointee.pb = pb
+        defer {
+            var p: UnsafeMutablePointer<AVIOContext>? = output.pointee.pb
+            if p != nil { avio_closep(&p) }
+        }
+
         var muxOptions: OpaquePointer?
-        av_dict_set(&muxOptions, "movflags",
-                    "frag_keyframe+empty_moov+default_base_moof+separate_moof", 0)
-        av_dict_set(&muxOptions, "frag_duration", "1000000", 0)
+        av_dict_set(&muxOptions, "hls_time", "3", 0)
+        av_dict_set(&muxOptions, "hls_list_size", "0", 0)
+        av_dict_set(&muxOptions, "hls_segment_type", "fmp4", 0)
+        av_dict_set(&muxOptions, "hls_fmp4_init_filename", "init.mp4", 0)
+        av_dict_set(&muxOptions, "hls_segment_filename",
+                    dir.appendingPathComponent("seg%05d.m4s").path, 0)
+        av_dict_set(&muxOptions, "hls_playlist_type", "event", 0)
+        av_dict_set(&muxOptions, "hls_flags", "independent_segments+temp_file", 0)
+        av_dict_set(&muxOptions, "start_number", "0", 0)
         let headerRet = avformat_write_header(output, &muxOptions)
         av_dict_free(&muxOptions)
-        guard headerRet >= 0 else { return }
+        guard headerRet >= 0 else {
+            fail("拆封装写头失败 \(headerRet)")
+            return
+        }
 
         guard let packet = av_packet_alloc() else { return }
         defer {
             var p: UnsafeMutablePointer<AVPacket>? = packet
             av_packet_free(&p)
         }
-        var basePts: [Int: Int64] = [:] // 每流首包 pts（输入时间基）作平移基准
-        var started = false
+        // 全局时间基：首个视频关键帧 dts 为零点，音视频同一平移量，
+        // 保 A/V 同步且 dts 不为负（(11) 每流各自以 pts 为基会出负 dts）。
+        var baseSeconds: TimeInterval?
+        var lastDts: [Int: Int64] = [:]
+        var readError: Int32 = 0
         while !isCancelled {
             let ret = av_read_frame(input, packet)
-            if ret < 0 { break }
+            if ret < 0 {
+                if ret != -541478725 { readError = ret } // AVERROR_EOF
+                break
+            }
             defer { av_packet_unref(packet) }
             let inIndex = Int(packet.pointee.stream_index)
             guard let outIndex = streamMap[inIndex],
                   let inStream = input.pointee.streams?[inIndex],
                   let outStream = output.pointee.streams?[outIndex] else { continue }
+            let tb = inStream.pointee.time_base
+            let scale = Double(tb.num) / Double(max(tb.den, 1))
             let isVideo = inIndex == videoIndex
             let keyframe = packet.pointee.flags & AV_PKT_FLAG_KEY != 0
-            // seek 后等视频关键帧才开始写，防花屏/解码错误
-            if !started {
-                if isVideo, keyframe { started = true } else { continue }
+            if baseSeconds == nil {
+                // seek 后等视频关键帧才开始写，防花屏/解码错误
+                guard isVideo, keyframe else { continue }
+                let baseTs = packet.pointee.dts != Int64.min
+                    ? packet.pointee.dts : packet.pointee.pts
+                baseSeconds = Double(baseTs) * scale
+                onActualStart(baseSeconds ?? start)
             }
-            if basePts[inIndex] == nil {
-                basePts[inIndex] = packet.pointee.pts != Int64.min
-                    ? packet.pointee.pts : packet.pointee.dts
+            let base = baseSeconds ?? 0
+            let ptsSeconds = packet.pointee.pts != Int64.min
+                ? Double(packet.pointee.pts) * scale : base
+            let mediaTime = ptsSeconds - base
+            // 限速：领先播放 180 秒暂停读取（seek/切集会取消本会话）
+            while !isCancelled,
+                  mediaTime > (server?.currentPlaybackRelative ?? 0) + 180 {
+                Thread.sleep(forTimeInterval: 0.5)
             }
-            let base = basePts[inIndex] ?? 0
-            if packet.pointee.pts != Int64.min { packet.pointee.pts -= base }
-            if packet.pointee.dts != Int64.min { packet.pointee.dts -= base }
+            if isCancelled { break }
+            let shift = Int64(base / scale)
+            if packet.pointee.pts != Int64.min {
+                packet.pointee.pts = max(packet.pointee.pts - shift, 0)
+            }
+            if packet.pointee.dts != Int64.min {
+                packet.pointee.dts = max(packet.pointee.dts - shift, 0)
+            }
+            // dts 严格递增，防 muxer 拒包/分片时间轴回跳
+            if packet.pointee.dts != Int64.min {
+                if let last = lastDts[outIndex], packet.pointee.dts <= last {
+                    packet.pointee.dts = last + 1
+                    if packet.pointee.pts != Int64.min,
+                       packet.pointee.pts < packet.pointee.dts {
+                        packet.pointee.pts = packet.pointee.dts
+                    }
+                }
+                lastDts[outIndex] = packet.pointee.dts
+            }
             packet.pointee.stream_index = Int32(outIndex)
             av_packet_rescale_ts(packet, inStream.pointee.time_base,
                                  outStream.pointee.time_base)
-            if av_interleaved_write_frame(output, packet) < 0 { break }
+            if av_interleaved_write_frame(output, packet) < 0 {
+                readError = -1
+                break
+            }
+            lock.lock()
+            if mediaTime > generated { generated = mediaTime }
+            lock.unlock()
         }
-        if !isCancelled { _ = av_write_trailer(output) }
+        if !isCancelled {
+            _ = av_write_trailer(output)
+            if readError != 0 {
+                fail("拆封装读取中断 \(readError)")
+            }
+        }
     }
 }
 
@@ -400,12 +571,12 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
     private var rateObservation: NSKeyValueObservation?
-    private let remuxServer = AVRemuxServer()
+    private let hlsServer = AVHLSServer()
 
     private var mode: Mode = .probing
     private enum Mode { case probing, direct, remux, fallback }
     private var probe: AVProbeResult?
-    private var offset: TimeInterval = 0       // 拆封装流时间轴偏移（seek 重拉点）
+    private var offset: TimeInterval = 0       // 拆封装会话时间轴零点（原片时间）
     private var knownDuration: TimeInterval = 0
     private var chosenAudioStream = -1
     private var sanitizer = PlaybackProgressSanitizer()
@@ -424,7 +595,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         layer.backgroundColor = UIColor.black.cgColor
         view.layer.addSublayer(layer)
         playerLayer = layer
-        player.allowsExternalPlayback = true // AirPlay 原生投屏
+        player.allowsExternalPlayback = true // AirPlay 原生投屏（直链模式）
         if AVPictureInPictureController.isPictureInPictureSupported() {
             let pip = AVPictureInPictureController(playerLayer: layer)
             pip?.delegate = self
@@ -490,7 +661,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         control?.total = 0
         control?.isPlaying = true
         PlaybackAudioSession.activate()
-        remuxServer.sourceURL = url
+        hlsServer.cancelSession()
 
         let ext = url.pathExtension.lowercased()
         let directExts = ["mp4", "mov", "m4v", "ts", "m3u8"]
@@ -503,6 +674,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
                     guard let self, gen == self.generation else { return }
                     if asset.isPlayable {
                         self.mode = .direct
+                        self.player.allowsExternalPlayback = true
                         let d = CMTimeGetSeconds(asset.duration)
                         if d.isFinite, d > 0 { self.knownDuration = d }
                         self.playItem(AVPlayerItem(asset: asset), seekTo: self.startTime)
@@ -518,11 +690,11 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
 
     private func probeAndRemux(url: URL, gen: Int) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = AVProbe.probe(url)
+            let (result, probeError) = AVProbe.probe(url)
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }
                 guard let result, let video = result.video else {
-                    self.fallback("系统 AV 打不开这个源，已自动切换 KSPlayer")
+                    self.fallback("系统 AV 打不开这个源（探测 \(probeError)），已自动切换 KSPlayer")
                     return
                 }
                 self.probe = result
@@ -533,10 +705,6 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
                 }
                 if let audio = result.audios.first(where: { AVProbe.audioSupported($0.codecId) }) {
                     self.chosenAudioStream = audio.streamIndex
-                }
-                guard self.remuxServer.start() else {
-                    self.fallback("系统 AV 拆封装服务启动失败，已自动切换 KSPlayer")
-                    return
                 }
                 self.mode = .remux
                 self.startRemuxStream(at: self.startTime)
@@ -549,17 +717,37 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         mode = .fallback
         readyTimeout?.cancel()
         player.pause()
+        hlsServer.cancelSession()
         onFallbackToKS?(message)
     }
 
     private func startRemuxStream(at time: TimeInterval) {
-        guard let url = remuxServer.streamURL(start: time, audioStream: chosenAudioStream)
-        else {
+        guard let source = mediaURL else {
             fallback("系统 AV 拆封装失败，已自动切换 KSPlayer")
             return
         }
+        let gen = generation
         offset = time
-        playItem(AVPlayerItem(url: url), seekTo: 0)
+        // 本地 HLS 投屏到电视会让电视去拉 127.0.0.1，必失败；拆封装模式关投屏
+        player.allowsExternalPlayback = false
+        guard let playlist = hlsServer.beginSession(
+            source: source, start: time, audioStream: chosenAudioStream,
+            onActualStart: { [weak self] actual in
+                DispatchQueue.main.async {
+                    guard let self, gen == self.generation else { return }
+                    self.offset = actual
+                }
+            },
+            onError: { [weak self] reason in
+                DispatchQueue.main.async {
+                    guard let self, gen == self.generation else { return }
+                    self.handleItemFailure(reason: reason)
+                }
+            }) else {
+            fallback("系统 AV 拆封装服务启动失败，已自动切换 KSPlayer")
+            return
+        }
+        playItem(AVPlayerItem(url: playlist), seekTo: 0)
     }
 
     private func playItem(_ item: AVPlayerItem, seekTo time: TimeInterval) {
@@ -570,7 +758,8 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
             DispatchQueue.main.async {
                 guard let self, self.player.currentItem === item else { return }
                 if item.status == .failed {
-                    self.handleItemFailure()
+                    let code = (item.error as NSError?)?.code ?? 0
+                    self.handleItemFailure(reason: "AVPlayer \(code)")
                 }
             }
         }
@@ -588,10 +777,10 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         let gen = generation
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, gen == self.generation, !self.startedPlaying else { return }
-            self.handleItemFailure()
+            self.handleItemFailure(reason: "起播超时")
         }
         readyTimeout = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: timeout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
     }
 
     private func beginPlayback() {
@@ -600,14 +789,14 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         applyRate(Float(control?.rate ?? PlaybackPrefs.defaultRate))
     }
 
-    private func handleItemFailure() {
+    private func handleItemFailure(reason: String) {
         guard !terminalFired, mode != .fallback else { return }
         if !startedPlaying {
             if mode == .direct, let url = mediaURL {
                 mode = .probing
                 probeAndRemux(url: url, gen: generation)
             } else {
-                fallback("系统 AV 播放失败，已自动切换 KSPlayer")
+                fallback("系统 AV 播放失败（\(reason)），已自动切换 KSPlayer")
             }
             return
         }
@@ -625,9 +814,11 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
             guard let self else { return }
             let itemTime = CMTimeGetSeconds(time)
             guard itemTime.isFinite else { return }
+            if self.mode == .remux { self.hlsServer.notePlayback(relative: itemTime) }
             let current = self.offset + itemTime
             var total = self.knownDuration
-            if total <= 0, let d = self.player.currentItem?.duration {
+            if total <= 0, self.mode == .direct,
+               let d = self.player.currentItem?.duration {
                 let s = CMTimeGetSeconds(d)
                 if s.isFinite, s > 0 { total = s; self.knownDuration = s }
             }
@@ -669,7 +860,8 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
     @objc private func itemFailed(_ note: Notification) {
         guard let item = note.object as? AVPlayerItem,
               item === player.currentItem else { return }
-        handleItemFailure()
+        let code = (item.error as NSError?)?.code ?? 0
+        handleItemFailure(reason: "AVPlayer \(code)")
     }
 
     // MARK: - PlayerEngine
@@ -687,9 +879,18 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         lastReport = -10
         terminalFired = false
         if mode == .remux {
-            // 拆封装流不可随机寻址：换 start 重拉，偏移记账
-            startedPlaying = false
-            startRemuxStream(at: target)
+            let generatedEnd = offset + hlsServer.generatedDuration
+            if target >= offset, target <= generatedEnd - 1 {
+                // 已生成分片范围内原生 seek（PiP 快进同路）
+                player.seek(to: CMTime(seconds: target - offset, preferredTimescale: 600),
+                            toleranceBefore: CMTime(seconds: 1, preferredTimescale: 600),
+                            toleranceAfter: CMTime(seconds: 1, preferredTimescale: 600))
+                if control?.isPlaying ?? true { beginPlayback() }
+            } else {
+                // 范围外换 start 重开拆封装会话，偏移记账
+                startedPlaying = false
+                startRemuxStream(at: target)
+            }
         } else {
             offset = 0
             player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
@@ -725,6 +926,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
                 return
             }
             chosenAudioStream = target.streamIndex
+            startedPlaying = false
             startRemuxStream(at: control?.current ?? offset)
             return
         }
@@ -779,12 +981,12 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
             rateObservation?.invalidate()
             player.pause()
             player.replaceCurrentItem(with: nil)
-            remuxServer.stop()
+            hlsServer.stop()
         }
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
-        remuxServer.stop()
+        hlsServer.stop()
     }
 }
