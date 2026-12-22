@@ -12,6 +12,14 @@ targets:
     dependencies:
       - package: KSPlayer
         product: KSPlayer
+      # 系统 AV 内核拆封装：Libavformat/Libavcodec/Libavutil 本来就随
+      # KSPlayer 链入，显式声明依赖供 AVPlayerEngine.swift import。
+      - package: FFmpegKit
+        product: Libavformat
+      - package: FFmpegKit
+        product: Libavcodec
+      - package: FFmpegKit
+        product: Libavutil
       # mpv 懒加载：不声明 libmpv 依赖，主程序不链接、启动不加载 mpv 库链
       # （iOS 15 防闪退）；框架由 CI 打包步从 FFmpegKit xcframework 拷入
       # app/Frameworks，iOS 16+ 选 mpv 时 dlopen。
@@ -20,7 +28,7 @@ targets:
       properties:
         CFBundleDisplayName: CASPlayer
         CFBundleShortVersionString: "1.06"
-        CFBundleVersion: "10"
+        CFBundleVersion: "11"
         UILaunchStoryboardName: ""
         # 画中画/后台播放必需：缺 audio 后台模式时系统可挂起/回收
         # PiP 中的 App，小窗会中途自行退出（1.06(8) 真机偶发）。
@@ -53,3 +61,5 @@ targets:
 packages:
   KSPlayer:
     path: ../KSPlayer
+  FFmpegKit:
+    path: ../FFmpegKit

@@ -80,13 +80,18 @@ enum PlaybackPrefs {
         if #available(iOS 16.0, *) { return true }
         return false
     }
-    /// 播放内核：默认 KSPlayer，iOS 16+ 可选 mpv（杜比视界正确解码）。
-    /// iOS 15 无视已存选择，强制 KSPlayer。
+    /// 播放内核：默认 KSPlayer，iOS 16+ 可选 mpv（杜比视界正确解码），
+    /// 系统 AV 内核 iOS 15+ 均可用。iOS 15 选 mpv 时强制 KSPlayer。
     static var engine: String {
-        guard mpvAvailable else { return "ksplayer" }
-        return UserDefaults.standard.string(forKey: "player_engine") == "mpv" ? "mpv" : "ksplayer"
+        let stored = UserDefaults.standard.string(forKey: "player_engine")
+        if stored == "avplayer" { return "avplayer" }
+        if stored == "mpv", mpvAvailable { return "mpv" }
+        return "ksplayer"
     }
-    static func engineLabel(_ v: String) -> String { v == "mpv" && mpvAvailable ? "mpv" : "KSPlayer" }
+    static func engineLabel(_ v: String) -> String {
+        if v == "avplayer" { return "系统 AV" }
+        return v == "mpv" && mpvAvailable ? "mpv" : "KSPlayer"
+    }
     static func rateLabel(_ v: Double) -> String {
         v == 1 ? "1.0x" : String(format: "%.2gx", v)
     }
@@ -805,6 +810,8 @@ struct SeriesDetailView: View {
 
     @State private var showPlayer = false
     @State private var playerNotice: String?
+    /// 系统 AV 内核编码不认时本集强制切 KSPlayer（换集重置）。
+    @State private var forceKSEngine = false
     @State private var showEpisodeList = false
     @State private var playerSourceChoices: [EpisodeEntry] = []
     /// 浮层按键（上一集/下一集/选集/关闭）随控制栏显隐：播放几秒自动全隐，点画面唤出/收起。
@@ -877,6 +884,7 @@ struct SeriesDetailView: View {
             playerSourceChoices = []
             playingId = nil
             playingEntry = nil
+            forceKSEngine = false
         }) {
             // GeometryReader 取窗口尺寸（iPad 分屏/台前调度窗口≠屏幕，
             // 选集抽屉与提示条按窗口宽自适应，窄窗口不溢出）
@@ -908,7 +916,17 @@ struct SeriesDetailView: View {
                                    guard let target = adjacentEpisode(offset: -1) else { return false }
                                    Task { await play(target) }; return true
                                },
-                               onStop: { closePlayer() })
+                               onStop: { closePlayer() },
+                               engineOverride: forceKSEngine ? "ksplayer" : nil,
+                               onFallbackToKS: { message in
+                                   forceKSEngine = true
+                                   playerNotice = message
+                                   Task {
+                                       try? await Task.sleep(nanoseconds: 4_000_000_000)
+                                       if playerNotice == message { playerNotice = nil }
+                                   }
+                               })
+                    .id(forceKSEngine)
                     .ignoresSafeArea()
                 }
                 // 1.02 式浮层：上一集/下一集 + 选集/关闭，随控制栏显隐；
@@ -919,7 +937,7 @@ struct SeriesDetailView: View {
                     playerAdjacentButton(title: "下一集", icon: "forward.end.fill", offset: 1)
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, PlaybackPrefs.engine == "mpv" ? 108 : 72)
+                .padding(.bottom, PlaybackPrefs.engine != "ksplayer" && !forceKSEngine ? 108 : 72)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .opacity(playerControlsVisible ? 1 : 0)
                 .allowsHitTesting(playerControlsVisible)
@@ -935,7 +953,7 @@ struct SeriesDetailView: View {
                 .padding(.trailing, 20).padding(.top, 16)
                 .opacity(playerControlsVisible ? 1 : 0)
                 .allowsHitTesting(playerControlsVisible)
-                if PlaybackPrefs.engine == "mpv" {
+                if PlaybackPrefs.engine != "ksplayer", !forceKSEngine {
                     mpvBottomBar
                         .opacity(playerControlsVisible ? 1 : 0)
                         .allowsHitTesting(playerControlsVisible)
@@ -2421,6 +2439,7 @@ struct SeriesDetailView: View {
             if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask) }
         }
         if !isReconnect { reconnectedEntryId = nil }
+        if ep.id != playingId { forceKSEngine = false }
         let inPlayer = showPlayer
         preparingId = ep.id
         errorText = nil
@@ -2775,7 +2794,7 @@ struct SettingsView: View {
                     }
                 }
 
-                section("播放器", footer: PlaybackPrefs.mpvAvailable ? "默认 KSPlayer 走苹果硬解更省电；mpv 内核杜比视界正确解码。长按画面临时倍速，松开恢复默认倍速" : "iOS 15 只能用 KSPlayer 内核，mpv 需 iOS 16 或更高系统。长按画面临时倍速，松开恢复默认倍速") {
+                section("播放器", footer: PlaybackPrefs.mpvAvailable ? "默认 KSPlayer 走苹果硬解更省电；mpv 杜比视界正确解码；系统 AV 原生画中画/投屏，MKV 自动拆封装。长按画面临时倍速，松开恢复默认倍速" : "mpv 需 iOS 16 或更高系统；系统 AV 原生画中画/投屏，MKV 自动拆封装。长按画面临时倍速，松开恢复默认倍速") {
                     NavigationLink {
                         EngineEditView(playerEngine: $playerEngine)
                     } label: {
@@ -3422,12 +3441,14 @@ struct AppearanceEditView: View {
     }
 }
 
-/// 播放内核二级页：mpv / KSPlayer 双内核，下次打开播放器生效。
+/// 播放内核二级页：KSPlayer / mpv / 系统 AV 三内核，下次打开播放器生效。
 struct EngineEditView: View {
     @Binding var playerEngine: String
-    /// 勾选状态直接读 Binding（点选即时刷新）；iOS 15 强制 KSPlayer。
+    /// 勾选状态直接读 Binding（点选即时刷新）；iOS 15 选 mpv 强制 KSPlayer，
+    /// 系统 AV 内核 iOS 15+ 均可用。
     private var effectiveEngine: String {
-        PlaybackPrefs.mpvAvailable && playerEngine == "mpv" ? "mpv" : "ksplayer"
+        if playerEngine == "avplayer" { return "avplayer" }
+        return PlaybackPrefs.mpvAvailable && playerEngine == "mpv" ? "mpv" : "ksplayer"
     }
     var body: some View {
         Form {
@@ -3439,6 +3460,8 @@ struct EngineEditView: View {
                             : "需 iOS 16 或更高系统，当前系统不可用",
                         selected: effectiveEngine == "mpv",
                         disabled: !PlaybackPrefs.mpvAvailable) { playerEngine = "mpv" }
+                pickRow("系统 AV", "苹果原生播放器，画中画/投屏最稳；MKV 自动拆封装，编码不认自动切回 KSPlayer",
+                        selected: effectiveEngine == "avplayer") { playerEngine = "avplayer" }
             } footer: {
                 Text("切换后下次打开播放器生效，正在播的不受影响。")
             }

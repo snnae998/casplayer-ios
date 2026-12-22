@@ -238,13 +238,23 @@ struct PlayerView: UIViewControllerRepresentable {
     var onNext: (() -> Bool)? = nil
     var onPrevious: (() -> Bool)? = nil
     var onStop: (() -> Void)? = nil
+    /// 本集强制内核（系统 AV 回退 KS 时上层置位，配合 .id 重建）。
+    var engineOverride: String? = nil
+    var onFallbackToKS: ((String) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIViewController {
-        // 设置页选内核：默认 KSPlayer；iOS 16+ 可选 mpv，iOS 15 强制 KSPlayer
-        let engine: PlayerEngine & UIViewController =
-            PlaybackPrefs.engine == "mpv"
-                ? MPVPlayerViewController()
-                : KSPlayerViewController()
+        // 设置页选内核：默认 KSPlayer；iOS 16+ 可选 mpv，系统 AV 全版本，
+        // iOS 15 选 mpv 强制 KSPlayer（PlaybackPrefs.engine 已门控）
+        let selected = engineOverride ?? PlaybackPrefs.engine
+        let engine: PlayerEngine & UIViewController
+        switch selected {
+        case "mpv": engine = MPVPlayerViewController()
+        case "avplayer":
+            let av = AVPlayerViewController()
+            av.onFallbackToKS = onFallbackToKS
+            engine = av
+        default: engine = KSPlayerViewController()
+        }
         engine.mediaURL = url
         engine.mediaTitle = title
         engine.startTime = startTime
@@ -254,6 +264,7 @@ struct PlayerView: UIViewControllerRepresentable {
         engine.onEnded = onEnded
         engine.onError = onError
         engine.onTap = onTap
+        if let av = engine as? AVPlayerViewController { av.onFallbackToKS = onFallbackToKS }
         wireSystemIntegration()
         return engine
     }
@@ -277,6 +288,7 @@ struct PlayerView: UIViewControllerRepresentable {
         engine.onEnded = onEnded
         engine.onError = onError
         engine.onTap = onTap
+        if let av = engine as? AVPlayerViewController { av.onFallbackToKS = onFallbackToKS }
         wireSystemIntegration()
         if engine.mediaURL != url {
             engine.startTime = startTime
