@@ -46,7 +46,8 @@ enum PlaybackDiagnostics {
         lock.lock(); defer { lock.unlock() }
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-        let header = "CASPlayer \(version) (\(build)) · iOS \(UIDevice.current.systemVersion) · \(UIDevice.current.model)"
+        let label = (build.isEmpty || build == "0") ? version : "\(version) (\(build))"
+        let header = "CASPlayer \(label) · iOS \(UIDevice.current.systemVersion) · \(UIDevice.current.model)"
         return ([header] + lines).joined(separator: "\n")
     }
 
