@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import KSPlayer
 
 /// 自定义控件层（照 SenPlayer 播放界面）与 KSPlayer 之间的桥：
@@ -22,6 +23,17 @@ protocol PlayerEngine: AnyObject {
     func selectAudioTrack(_ index: Int)
     func subtitleList() -> [(name: String, selected: Bool)]
     func selectSubtitle(_ index: Int?)
+}
+
+/// 播放音频会话：PiP/后台播放要求 .playback 类别并保持激活。
+/// KSPlayer 只在部分路径设会话，mpv 完全不设；统一在开播/恢复时激活，
+/// 防系统因会话未激活在 PiP 中途回收播放（偶发退回播放页）。
+enum PlaybackAudioSession {
+    static func activate() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo)
+        try? session.setActive(true)
+    }
 }
 
 final class PlayerControl: ObservableObject {
@@ -109,6 +121,9 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
 
         // FFmpeg 拆包 + VideoToolbox 硬解为主内核（MKV/H.265/HDR/杜比视界）
         KSOptions.isAutoPlay = true
+        // 后台/PiP 播放：不开启时 KSPlayer 在 didEnterBackground 直接 pause，
+        // PiP 小窗与后台状态互相打架，偶发中途退出 PiP 回播放页。
+        KSOptions.canBackgroundPlay = true
 
         playerView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(playerView)
@@ -248,6 +263,7 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         options.autoSelectEmbedSubtitle =
             UserDefaults.standard.object(forKey: "subtitle_default") as? Bool ?? true
         options.startPlayTime = startTime
+        options.canStartPictureInPictureAutomaticallyFromInline = true
         // 默认倍速（设置页，默认 1.0x）
         options.startPlayRate = Float(PlaybackPrefs.defaultRate)
         // dynamicRange 不写死，默认按片源自动（SDR/HDR10/HLG/杜比视界透传系统显示）
@@ -256,13 +272,14 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         control?.current = startTime
         control?.total = 0
         control?.isPlaying = true
+        PlaybackAudioSession.activate()
         playerView.beginNewPlayback(startTime: startTime)
-        playerView.set(resource: KSPlayerResource(url: url, options: options, name: title))
+        playerView.loadResource(url: url, title: title, options: options)
     }
 
     // MARK: - 自定义控件层命令
 
-    func resumePlayback() { playerView.play() }
+    func resumePlayback() { PlaybackAudioSession.activate(); playerView.play() }
     func pausePlayback() { playerView.pause() }
     func seekPlayback(to time: TimeInterval) { playerView.seek(time: time) { _ in } }
     func setPlaybackRate(_ rate: Float) { playerView.setRate(rate) }
@@ -406,6 +423,21 @@ final class ProgressPlayerView: IOSVideoPlayerView {
     private var sanitizer = PlaybackProgressSanitizer()
     /// 本集结束/错误只上报一次，防状态连发重复跳集/重连。
     private var terminalFired = false
+
+    /// 切集/断流重连复用同一 KSPlayerLayer（只 replace URL）：
+    /// 新建 layer 会让旧 layer deinit 把 PiP contentSource 置 nil，
+    /// 正在 PiP 时小窗被系统直接关掉退回播放页（27:30 偶发即此路径嫌疑）。
+    /// 复用 layer 则 displayLayer 不变，PiP 内容源持续有效。
+    func loadResource(url: URL, title: String, options: KSOptions) {
+        if let layer = playerLayer {
+            set(resource: KSPlayerResource(url: url, options: options, name: title),
+                isSetUrl: false)
+            srtControl.url = url
+            layer.set(url: url, options: options)
+        } else {
+            set(resource: KSPlayerResource(url: url, options: options, name: title))
+        }
+    }
 
     func beginNewPlayback(startTime: TimeInterval) {
         sanitizer.reset(startTime: startTime)

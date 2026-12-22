@@ -2395,6 +2395,15 @@ struct SeriesDetailView: View {
     }
 
     private func play(_ ep: EpisodeEntry, resumeAt: TimeInterval? = nil, isReconnect: Bool = false) async {
+        // PiP/后台断流重连、自动下一集的取 CAS/还原/取链是网络活：
+        // 申请后台任务时间防 App 被挂起在半路，PiP 小窗随之被关。
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "casplayer-play-prep") {
+            if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask); bgTask = .invalid }
+        }
+        defer {
+            if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask) }
+        }
         if !isReconnect { reconnectedEntryId = nil }
         let inPlayer = showPlayer
         preparingId = ep.id

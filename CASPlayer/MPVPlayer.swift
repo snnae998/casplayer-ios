@@ -194,7 +194,8 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
     @objc private func enterBackground() {
-        pausePlayback()
+        // mpv 无 PiP；已声明 audio 后台模式，切后台保留音频继续播，
+        // 只关视频轨省电/防 Metal 后台渲染被系统杀。回前台恢复视频轨。
         if let mpv { api?.setOptionString(mpv, "vid", "no") }
     }
 
@@ -254,13 +255,14 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
         control?.isPlaying = true
         lastReport = -10
         sanitizer.reset(startTime: startTime)
+        PlaybackAudioSession.activate()
         command("loadfile", args: [url.absoluteString, "replace"])
         setRate(PlaybackPrefs.defaultRate)
     }
 
     // MARK: - PlayerEngine
 
-    func resumePlayback() { setFlag("pause", false) }
+    func resumePlayback() { PlaybackAudioSession.activate(); setFlag("pause", false) }
     func pausePlayback() { setFlag("pause", true) }
     func seekPlayback(to time: TimeInterval) {
         command("seek", args: [String(time), "absolute+exact"])

@@ -19,4 +19,15 @@ edit("MEPlayer/Resample.swift", [
 ])
 for rel in ["MEPlayer/SubtitleDecode.swift", "MEPlayer/ThumbnailController.swift"]:
     edit(rel, [("            avcodec_close(codecContext)\n", "")])
+# PiP 恢复回调必须调用 completionHandler，KSPlayer 原版漏调：
+# 系统等不到确认会自行结束 PiP 退回播放页（偶发）。补上 true。
+edit("AVPlayer/KSPlayerLayer.swift", [
+    ("""    public func pictureInPictureController(_: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler _: @escaping (Bool) -> Void) {
+        isPipActive = false
+    }""",
+     """    public func pictureInPictureController(_: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        isPipActive = false
+        completionHandler(true)
+    }"""),
+])
 print("patched")
