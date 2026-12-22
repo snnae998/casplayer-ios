@@ -797,13 +797,6 @@ struct SeriesDetailView: View {
     /// 片池海报预加载：拿到真实宽高比后背景容器按比例收紧，
     /// 横版图不再留模糊空区、竖版海报完整显示两侧模糊填充。
     @State private var posterImage: UIImage?
-    /// 背景容器宽高比只认进入详情后第一张已知图并锁定：海报/TMDB 背景
-    /// 迟到替换时容器高度不再重算，避免「刚进正常、等一会放大截掉」
-    /// （1.07 真机《火场追凶》：迟到图按新比例 fill 进近方形容器裁两侧人脸）。
-    @State private var lockedBackdropAspect: CGFloat?
-    /// 背景图下沿以下的渐变延展高度：清晰图完整显示后，图底条带延展
-    /// + 长渐变淡出到页面底色，铺满标题区、无硬边模糊带（1.07 真机）。
-    private static let backdropExtension: CGFloat = 36
     @State private var showSearch = false
     @StateObject private var searchState = AppState()
     /// 集卡片翻页锚点（左右箭头按页滚动横向卡片）。
@@ -1450,18 +1443,18 @@ struct SeriesDetailView: View {
     private var pageTopColor: Color {
         colorScheme == .dark
             ? blended(tintColor, toward: .black, 0.62)
-            : blended(tintColor, toward: .white, 0.88)
+            : blended(tintColor, toward: .white, 0.66)
     }
 
     private func pageGradient(windowWidth: CGFloat, windowHeight: CGFloat) -> LinearGradient {
         let bottom = colorScheme == .dark
             ? blended(tintColor, toward: .black, 0.80)
-            : blended(tintColor, toward: .white, 0.95)
+            : blended(tintColor, toward: .white, 0.84)
         // 大图下沿以下一小段内页面底色与 scrim 收尾色严格同色（pageTopColor
         // 平段盖过大图容器底边），否则页面渐变在该高度已变浅、与 scrim
         // 底端色不一致，容器下沿露一条可见分界。平段之后再渐变到 bottom。
         // 按窗口尺寸算（iPad 分屏/台前调度窗口≠屏幕，用 UIScreen 会算错平段）
-        let backdropBottom = backdropImageHeight(width: min(windowWidth, 760)) + Self.backdropExtension
+        let backdropBottom = backdropImageHeight(width: min(windowWidth, 760)) + 36
         let flat = min(0.85, max(0.55, (backdropBottom + 60) / max(windowHeight, 1)))
         // 平段之后用 smoothstep 采样过渡到底色，平段末端斜率为 0，
         // 不在过渡起点留折线
@@ -1509,28 +1502,21 @@ struct SeriesDetailView: View {
         }
     }
 
-    /// 背景大图高度：按锁定宽高比算，横版图容器与图同比例（fit 完整
-    /// 显示、两侧人脸不裁），竖版海报封顶 1.02 倍宽（fill 铺满宽、
-    /// 只裁底部不裁脸）。比例锁定后迟到替换图不改容器高度，
-    /// 加载前后尺寸稳定不跳变、不放大。
+    /// 背景大图高度：按原图真实宽高比计算，横版图不裁两侧，
+    /// 竖版海报封顶 1.02 倍宽以免顶区过高。
     private func backdropImageHeight(width: CGFloat) -> CGFloat {
         let img = backdropImage ?? posterImage
             ?? ImageDiskCache.memoryImage(meta.posterURL ?? item.posterURL)
         guard let img, img.size.height > 0 else { return width * 0.98 }
         let aspect = img.size.width / img.size.height
-        // 按原图宽高比完整显示，不强制裁两侧或底部（19版蓝本+用户替换）
-        return width / aspect
+        if aspect >= 1 {
+            return width / aspect
+        }
+        return min(width * 1.02, width / aspect)
     }
 
-    /// 第一张已知背景图到达时锁定宽高比（只锁一次，替换图不重锁）。
-    private func lockBackdropAspect(_ image: UIImage) {
-        guard lockedBackdropAspect == nil, image.size.height > 0 else { return }
-        lockedBackdropAspect = image.size.width / image.size.height
-    }
-
-    /// 沉浸背景：清晰图铺满到顶，图下沿起渐变淡出到页面底色，
-    /// 剧名/副标题/年份压在这段渐变上（header 高度与之对齐），
-    /// 图与标题之间不留模糊空区、无断层。
+    /// 沉浸背景：清晰图按原比例完整显示，图下沿起 smoothstep 渐变淡出到页面底色，
+    /// 底层模糊填充保证宽屏两侧与缓冲带无硬边。
     private func immersiveBackdrop(width: CGFloat, contentWidth: CGFloat) -> some View {
         let imageHeight = backdropImageHeight(width: contentWidth)
         let height = imageHeight + 36
@@ -1541,24 +1527,16 @@ struct SeriesDetailView: View {
         var scrimStops: [Gradient.Stop] = [.init(color: .clear, location: 0)]
         for i in 0...steps {
             let f = Double(i) / Double(steps)
-            let s = f * f * (3 - 2 * f)
-            // 羽化必须在清晰图下沿（imageBottom）走完：若拖到容器底，
-            // 清晰图下沿处仍残留可见图层、图一断就露横线接缝，
-            // 下方模糊层与 scrim 未满段还会形成灰带。收尾提前到
-            // imageBottom 后，图下沿以下纯 pageTopColor，与
-            // pageGradient 平段严格同色衔接，无横线。
-            let location = fadeStart + (imageBottom - fadeStart) * CGFloat(f)
+            let s = f * f * (3 - 2 * f)  // smoothstep
+            let location = fadeStart + (1 - fadeStart) * CGFloat(f)
             maskStops.append(.init(color: .white.opacity(1 - s), location: location))
             scrimStops.append(.init(color: pageTopColor.opacity(s), location: location))
         }
-        maskStops.append(.init(color: .white.opacity(0), location: 1))
-        scrimStops.append(.init(color: pageTopColor, location: 1))
         let fadeMask = LinearGradient(stops: maskStops,
                                       startPoint: .top, endPoint: .bottom)
         let scrim = LinearGradient(stops: scrimStops,
                                    startPoint: .top, endPoint: .bottom)
         return ZStack(alignment: .top) {
-            // 底层：全宽模糊填充（防止宽屏两侧留白）
             CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
                 image.resizable().scaledToFill()
             } placeholder: { Color.secondary.opacity(0.2) }
@@ -1566,8 +1544,6 @@ struct SeriesDetailView: View {
             .blur(radius: 22)
             .clipped()
             .overlay(Color.black.opacity(0.25))
-
-            // 清晰层：scaledToFit()，完整显示整张图不裁剪
             if let backdropImage {
                 Image(uiImage: backdropImage)
                     .resizable().scaledToFit()
@@ -1586,11 +1562,13 @@ struct SeriesDetailView: View {
         .animation(.easeInOut(duration: 0.35), value: imageHeight)
     }
 
+    /// 头图占位：高度与背景清晰图对齐（略收 6pt），标题随即压进
+    /// 图下沿渐变区；玻璃按钮浮在图上。
     private func header(width: CGFloat) -> some View {
         let height = backdropImageHeight(width: width) - 8
         return ZStack(alignment: .top) {
             Color.clear.frame(width: width, height: height)
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 glassButton("chevron.left") { dismiss() }
                 Spacer()
                 glassButton("magnifyingglass") { showSearch = true }
@@ -1611,16 +1589,14 @@ struct SeriesDetailView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(colorScheme == .dark ? Color.white : Color.black.opacity(0.75))
-                        .frame(width: 38, height: 38)
+                        .frame(width: 42, height: 42)
                         .background(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.85), in: Circle())
-                        .contentShape(Circle())
                 }
-                .fixedSize()
             }
             .padding(.horizontal, 16)
-            .padding(.top, 56) // 避开灵动岛/状态栏
+            .padding(.top, 59)
         }
         .frame(width: width, height: height)
     }
@@ -1628,14 +1604,12 @@ struct SeriesDetailView: View {
     private func glassButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(colorScheme == .dark ? Color.white : Color.black.opacity(0.75))
-                .frame(width: 38, height: 38)
+                .frame(width: 42, height: 42)
                 .background(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.85), in: Circle())
-                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .fixedSize()
     }
 
     /// 参考图式信息区：剧名 / 红星评分 / 时长·日期·画质·大小 / 类型。
@@ -2222,15 +2196,12 @@ struct SeriesDetailView: View {
             meta.episodeCount = item.episodeCount
         }
         if let cached = ImageDiskCache.memoryImage(meta.posterURL ?? item.posterURL) {
-            lockBackdropAspect(cached)
-            posterImage = cached
             extractTint(from: cached)
         }
         // 海报预加载拿真实宽高比，背景容器按比例收紧不留模糊空区
         if let poster = meta.posterURL ?? item.posterURL {
             Task {
                 if let image = await ImageDiskCache.image(for: poster) {
-                    lockBackdropAspect(image)
                     withAnimation(.easeInOut(duration: 0.35)) { posterImage = image }
                     extractTint(from: image)
                 }
@@ -2252,8 +2223,7 @@ struct SeriesDetailView: View {
             if let poster = meta.posterURL, poster != item.posterURL {
                 Task {
                     if let image = await ImageDiskCache.image(for: poster) {
-                        lockBackdropAspect(image)
-                    withAnimation(.easeInOut(duration: 0.35)) { posterImage = image }
+                        withAnimation(.easeInOut(duration: 0.35)) { posterImage = image }
                     extractTint(from: image)
                     }
                 }
@@ -2277,7 +2247,6 @@ struct SeriesDetailView: View {
     private func preloadBackdrop(_ url: URL) async {
         guard backdropImage == nil,
               let image = await ImageDiskCache.image(for: url) else { return }
-        lockBackdropAspect(image)
         withAnimation(.easeInOut(duration: 0.45)) { backdropImage = image }
         extractTint(from: image)
     }
