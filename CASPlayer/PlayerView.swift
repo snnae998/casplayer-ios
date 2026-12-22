@@ -256,7 +256,7 @@ struct PlayerView: UIViewControllerRepresentable {
     var onStop: (() -> Void)? = nil
     /// 本集强制内核（系统 AV 回退 KS 时上层置位，配合 .id 重建）。
     var engineOverride: String? = nil
-    var onFallbackToKS: ((String) -> Void)? = nil
+    var onEngineSwitch: ((String, String) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIViewController {
         // 设置页选内核：默认 KSPlayer；iOS 16+ 可选 mpv，系统 AV 全版本，
@@ -268,7 +268,7 @@ struct PlayerView: UIViewControllerRepresentable {
         case "mpv": engine = MPVPlayerViewController()
         case "avplayer":
             let av = AVPlayerViewController()
-            av.onFallbackToKS = onFallbackToKS
+            av.onEngineSwitch = onEngineSwitch
             engine = av
         default: engine = KSPlayerViewController()
         }
@@ -281,7 +281,7 @@ struct PlayerView: UIViewControllerRepresentable {
         engine.onEnded = onEnded
         engine.onError = onError
         engine.onTap = onTap
-        if let av = engine as? AVPlayerViewController { av.onFallbackToKS = onFallbackToKS }
+        if let av = engine as? AVPlayerViewController { av.onEngineSwitch = onEngineSwitch }
         wireSystemIntegration()
         return engine
     }
@@ -305,7 +305,7 @@ struct PlayerView: UIViewControllerRepresentable {
         engine.onEnded = onEnded
         engine.onError = onError
         engine.onTap = onTap
-        if let av = engine as? AVPlayerViewController { av.onFallbackToKS = onFallbackToKS }
+        if let av = engine as? AVPlayerViewController { av.onEngineSwitch = onEngineSwitch }
         wireSystemIntegration()
         if engine.mediaURL != url {
             PlaybackDiagnostics.log("播放器换链/切集 起点=\(Int(startTime))s 直链=\(PlaybackDiagnostics.masked(url))")
