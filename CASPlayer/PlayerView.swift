@@ -482,6 +482,7 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         control?.total = 0
         control?.isPlaying = true
         PlaybackAudioSession.activate()
+        PlaybackDiagnostics.log("KS 起播 \(PlaybackDiagnostics.masked(url)) start=\(Int(startTime))s")
         playerView.beginNewPlayback(startTime: startTime)
         playerView.loadResource(url: url, title: title, options: options)
         // 回退重建路径（AV 失败切 KS，.id 重建）viewDidLoad 时视图可能

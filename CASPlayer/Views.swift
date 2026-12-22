@@ -919,6 +919,7 @@ struct SeriesDetailView: View {
                                onStop: { closePlayer() },
                                engineOverride: forceKSEngine ? "ksplayer" : nil,
                                onFallbackToKS: { message in
+                                   PlaybackDiagnostics.log("回退触发：\(message)")
                                    playerControl.isPlaying = true
                                    forceKSEngine = true
                                    playerNotice = message
@@ -2821,6 +2822,13 @@ struct SettingsView: View {
                     } label: {
                         navRow("moon.fill", .indigo, "定时关闭",
                                PlaybackPrefs.sleepLabel(sleepMinutes))
+                    }
+                    .buttonStyle(.plain)
+                    divider
+                    NavigationLink {
+                        DiagnosticsView()
+                    } label: {
+                        navRow("doc.text.magnifyingglass", .gray, "播放诊断日志", "查看")
                     }
                     .buttonStyle(.plain)
                 }

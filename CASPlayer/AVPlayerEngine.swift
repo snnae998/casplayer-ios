@@ -262,6 +262,7 @@ final class AVHLSServer {
         lock.unlock()
         guard parts.count == 2, parts[0] == token, let dir,
               !parts[1].contains("..") else {
+            PlaybackDiagnostics.log("HLS 服务 404 \(method) /\(parts.last ?? path)")
             send(connection, status: "404 Not Found", type: "text/plain", body: Data())
             return
         }
@@ -289,9 +290,11 @@ final class AVHLSServer {
                 Thread.sleep(forTimeInterval: 0.1)
             }
             guard let data else {
+                PlaybackDiagnostics.log("HLS 服务等文件超时 404 \(method) \(parts[1])")
                 self.send(connection, status: "404 Not Found", type: "text/plain", body: Data())
                 return
             }
+            PlaybackDiagnostics.log("HLS 服务 \(method) \(parts[1])\(rangeHeader.map { " Range:\($0)" } ?? "") -> \(data.count) 字节")
             if let rangeHeader, let (lo, hi) = Self.parseRange(rangeHeader, total: data.count) {
                 let slice = data.subdata(in: lo..<(hi + 1))
                 self.send(connection, status: "206 Partial Content", type: type,
@@ -390,6 +393,7 @@ final class RemuxSession {
     }
 
     private func fail(_ reason: String) {
+        PlaybackDiagnostics.log("AV 拆封装错误：\(reason)")
         if !isCancelled { onError(reason) }
     }
 
@@ -700,6 +704,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         PlaybackAudioSession.activate()
         hlsServer.cancelSession()
 
+        PlaybackDiagnostics.log("AV 起播 \(PlaybackDiagnostics.masked(url)) start=\(Int(startTime))s")
         let ext = url.pathExtension.lowercased()
         let directExts = ["mp4", "mov", "m4v", "ts", "m3u8"]
         if directExts.contains(ext) {
@@ -709,6 +714,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
             asset.loadValuesAsynchronously(forKeys: ["playable", "duration"]) { [weak self] in
                 DispatchQueue.main.async {
                     guard let self, gen == self.generation else { return }
+                    PlaybackDiagnostics.log("AV 直链判定 playable=\(asset.isPlayable)")
                     if asset.isPlayable {
                         self.mode = .direct
                         self.player.allowsExternalPlayback = true
@@ -731,11 +737,13 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }
                 guard let result, let video = result.video else {
+                    PlaybackDiagnostics.log("AV 探测失败 错误码=\(probeError)")
                     self.fallback("系统 AV 打不开这个源（探测 \(probeError)），已自动切换 KSPlayer")
                     return
                 }
                 self.probe = result
                 self.knownDuration = result.duration
+                PlaybackDiagnostics.log("AV 探测 容器=\(result.formatName) 时长=\(Int(result.duration))s 视频=\(AVProbe.codecName(video.codecId)) 音频=[\(result.audios.map { AVProbe.codecName($0.codecId) }.joined(separator: ","))]")
                 guard AVProbe.videoSupported(video.codecId) else {
                     self.fallback("系统 AV 不支持 \(AVProbe.codecName(video.codecId)) 编码，已自动切换 KSPlayer")
                     return
@@ -765,6 +773,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         player.replaceCurrentItem(with: nil)
         hlsServer.cancelSession()
         control?.isPlaying = true
+        PlaybackDiagnostics.log("AV 回退 KS：\(message)")
         onFallbackToKS?(message)
     }
 
@@ -777,6 +786,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         offset = time
         // 本地 HLS 投屏到电视会让电视去拉 127.0.0.1，必失败；拆封装模式关投屏
         player.allowsExternalPlayback = false
+        PlaybackDiagnostics.log("AV 拆封装会话 start=\(Int(time))s 音轨流=\(chosenAudioStream)")
         var playlistURL: URL?
         playlistURL = hlsServer.beginSession(
             source: source, start: time, audioStream: chosenAudioStream,
@@ -784,12 +794,14 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
                 DispatchQueue.main.async {
                     guard let self, gen == self.generation else { return }
                     self.offset = actual
+                    PlaybackDiagnostics.log("AV 拆封装实际起点 \(String(format: "%.2f", actual))s")
                 }
             },
             onReady: { [weak self] in
                 DispatchQueue.main.async {
                     guard let self, gen == self.generation,
                           self.mode == .remux, let playlistURL else { return }
+                    PlaybackDiagnostics.log("AV 首分片就绪，开始拉 playlist")
                     self.playItem(AVPlayerItem(url: playlistURL), seekTo: 0)
                 }
             },
@@ -820,6 +832,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             DispatchQueue.main.async {
                 guard let self, self.player.currentItem === item else { return }
+                PlaybackDiagnostics.log("AV item 状态=\(item.status.rawValue) mode=\(self.mode)")
                 if item.status == .failed {
                     self.handleItemFailure(reason: Self.describe(item.error, item: item))
                 }
@@ -871,6 +884,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     private func handleItemFailure(reason: String) {
+        PlaybackDiagnostics.log("AV 失败 mode=\(mode) 已起播=\(startedPlaying) 原因=\(reason)")
         guard !terminalFired, mode != .fallback else { return }
         if !startedPlaying {
             if mode == .direct, let url = mediaURL {
@@ -916,6 +930,9 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
             DispatchQueue.main.async {
                 guard let self else { return }
                 if player.timeControlStatus == .playing {
+                    if !self.startedPlaying {
+                        PlaybackDiagnostics.log("AV 已起播 mode=\(self.mode)")
+                    }
                     self.startedPlaying = true
                     self.control?.notePlaying(true)
                 } else if player.timeControlStatus == .paused {
