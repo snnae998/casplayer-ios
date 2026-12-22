@@ -29,6 +29,7 @@ edit("AVPlayer/KSPlayerLayer.swift", [
     }""",
      """    public func pictureInPictureController(_: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
         isPipActive = false
+        NotificationCenter.default.post(name: Notification.Name("casplayer.ks.pip"), object: nil, userInfo: ["event": "还原回播放页"])
         completionHandler(true)
     }"""),
 ])
@@ -46,6 +47,7 @@ edit("MEPlayer/KSMEPlayer.swift", [
         playing ? play() : pause()
     }""",
      """    public func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
+        NotificationCenter.default.post(name: Notification.Name("casplayer.ks.pip"), object: nil, userInfo: ["event": playing ? "控件播放" : "控件暂停"])
         playing ? play() : pause()
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) { controller.invalidatePlaybackState() }
     }"""),
@@ -53,6 +55,7 @@ edit("MEPlayer/KSMEPlayer.swift", [
         seek(time: currentPlaybackTime + skipInterval.seconds) { _ in }
     }""",
      """    public func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval skipInterval: CMTime) async {
+        NotificationCenter.default.post(name: Notification.Name("casplayer.ks.pip"), object: nil, userInfo: ["event": "控件快进退 \(skipInterval.seconds)s 当前\(currentPlaybackTime)s"])
         let upper = duration > 0 ? duration : currentPlaybackTime + skipInterval.seconds
         let target = min(max(currentPlaybackTime + skipInterval.seconds, 0), upper)
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
