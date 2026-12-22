@@ -2317,7 +2317,11 @@ struct SeriesDetailView: View {
         }
         // 切集不删上一集还原文件，按保留时长复用不重复扣额度
         let enabled = UserDefaults.standard.object(forKey: "auto_next") as? Bool ?? true
-        guard enabled, let next = adjacentEpisode(offset: 1) else { closePlayer(); return }
+        guard enabled, let next = adjacentEpisode(offset: 1) else {
+            PlaybackDiagnostics.log("真播完，无下一集或连播关，关闭播放器")
+            closePlayer(); return
+        }
+        PlaybackDiagnostics.log("真播完连播下一集 \(episodeShort(next))")
         Task { await play(next) }
     }
 
