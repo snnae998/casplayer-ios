@@ -35,6 +35,9 @@ struct AVProbeResult {
         var height: Int32 = 0
     }
     var duration: TimeInterval = 0
+    /// 杜比视界源（DOVI 配置 side data / dvh1·dvhe 标签）：AV/KS 按
+    /// 普通 HEVC 播 P5 发紫（真机确认），AV 内核遇 DV 自动切 mpv。
+    var isDolbyVision = false
     var video: TrackInfo?
     var audios: [TrackInfo] = []
     var subtitles: [TrackInfo] = []
@@ -124,6 +127,17 @@ enum AVProbe {
             case AVMEDIA_TYPE_VIDEO:
                 if result.video == nil, par.codec_id != AV_CODEC_ID_MJPEG {
                     result.video = info
+                    // DV 判定：codecpar 带 DOVI 配置 side data，或
+                    // codec_tag 是 dvh1/dvhe（小端 FourCC）
+                    if par.codec_tag == 0x31687664 || par.codec_tag == 0x65687664 {
+                        result.isDolbyVision = true
+                    }
+                    if par.nb_coded_side_data > 0, let side = par.coded_side_data {
+                        for j in 0..<Int(par.nb_coded_side_data)
+                        where side[j].type == AV_PKT_DATA_DOVI_CONF {
+                            result.isDolbyVision = true
+                        }
+                    }
                 }
             case AVMEDIA_TYPE_AUDIO:
                 result.audios.append(info)
@@ -1151,8 +1165,9 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
     var onEnded: (() -> Void)?
     var onError: (() -> Void)?
     var onTap: (() -> Void)?
-    /// 编码/容器系统不认：上层切回 KSPlayer 并提示。
-    var onFallbackToKS: ((String) -> Void)?
+    /// 本集切内核：编码不认切 KSPlayer，DV 源切 mpv（发紫），上层
+    /// 置强制内核重建并提示；换集重置回设置内核。
+    var onEngineSwitch: ((String, String) -> Void)?
     weak var control: PlayerControl?
 
     private let player = AVPlayer()
@@ -1254,29 +1269,73 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         hlsServer.cancelSession()
 
         PlaybackDiagnostics.log("AV 起播 \(PlaybackDiagnostics.masked(url)) start=\(Int(startTime))s")
-        let ext = url.pathExtension.lowercased()
-        let directExts = ["mp4", "mov", "m4v", "ts", "m3u8"]
-        if directExts.contains(ext) {
-            let asset = AVURLAsset(url: url, options: [
-                "AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": avUserAgent],
-            ])
-            asset.loadValuesAsynchronously(forKeys: ["playable", "duration"]) { [weak self] in
-                DispatchQueue.main.async {
-                    guard let self, gen == self.generation else { return }
-                    PlaybackDiagnostics.log("AV 直链判定 playable=\(asset.isPlayable)")
-                    if asset.isPlayable {
-                        self.mode = .direct
-                        self.player.allowsExternalPlayback = true
-                        let d = CMTimeGetSeconds(asset.duration)
-                        if d.isFinite, d > 0 { self.knownDuration = d }
-                        self.playItem(AVPlayerItem(asset: asset), seekTo: self.startTime)
+        // 先探测再决定直链/拆封装：DV 源要在起播前拦下切 mpv，
+        // 直链容器（mp4 DV）也不能漏（AV 直播 DV P5 同样发紫）。
+        probeFirst(url: url, gen: gen)
+    }
+
+    private func probeFirst(url: URL, gen: Int) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let (result, probeError) = AVProbe.probe(url)
+            DispatchQueue.main.async {
+                guard let self, gen == self.generation else { return }
+                let ext = url.pathExtension.lowercased()
+                let directExts = ["mp4", "mov", "m4v", "ts", "m3u8"]
+                guard let result, result.video != nil else {
+                    // 探测失败但容器系统可能认：直链试一把，不行回退 KS
+                    if directExts.contains(ext) {
+                        self.tryDirect(url: url, gen: gen)
                     } else {
-                        self.probeAndRemux(url: url, gen: gen)
+                        PlaybackDiagnostics.log("AV 探测失败 错误码=\(probeError)")
+                        self.fallback("系统 AV 打不开这个源（探测 \(probeError)），已自动切换 KSPlayer")
                     }
+                    return
+                }
+                if self.handleDolbyVision(result) { return }
+                if directExts.contains(ext) {
+                    self.probe = result
+                    self.knownDuration = result.duration
+                    self.tryDirect(url: url, gen: gen)
+                } else {
+                    self.beginRemux(result: result)
                 }
             }
-        } else {
-            probeAndRemux(url: url, gen: gen)
+        }
+    }
+
+    /// DV 源切 mpv（真 DV 颜色）；iOS 15 无 mpv 保持 AV 现有路径
+    /// （发紫但能播，失败仍回退 KS）。返回 true = 已切走。
+    private func handleDolbyVision(_ result: AVProbeResult) -> Bool {
+        guard result.isDolbyVision else { return false }
+        if PlaybackPrefs.mpvAvailable {
+            PlaybackDiagnostics.log("AV 探测到杜比视界源，自动切 mpv")
+            fallback("杜比视界源，已自动切换 mpv", to: "mpv")
+            return true
+        }
+        PlaybackDiagnostics.log("AV 探测到杜比视界源，iOS 15 无 mpv 保持 AV")
+        return false
+    }
+
+    private func tryDirect(url: URL, gen: Int) {
+        let asset = AVURLAsset(url: url, options: [
+            "AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": avUserAgent],
+        ])
+        asset.loadValuesAsynchronously(forKeys: ["playable", "duration"]) { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, gen == self.generation else { return }
+                PlaybackDiagnostics.log("AV 直链判定 playable=\(asset.isPlayable)")
+                if asset.isPlayable {
+                    self.mode = .direct
+                    self.player.allowsExternalPlayback = true
+                    let d = CMTimeGetSeconds(asset.duration)
+                    if d.isFinite, d > 0 { self.knownDuration = d }
+                    self.playItem(AVPlayerItem(asset: asset), seekTo: self.startTime)
+                } else if let result = self.probe {
+                    self.beginRemux(result: result)
+                } else {
+                    self.probeAndRemux(url: url, gen: gen)
+                }
+            }
         }
     }
 
@@ -1285,31 +1344,42 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
             let (result, probeError) = AVProbe.probe(url)
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }
-                guard let result, let video = result.video else {
+                guard let result, result.video != nil else {
                     PlaybackDiagnostics.log("AV 探测失败 错误码=\(probeError)")
                     self.fallback("系统 AV 打不开这个源（探测 \(probeError)），已自动切换 KSPlayer")
                     return
                 }
-                self.probe = result
-                self.knownDuration = result.duration
-                PlaybackDiagnostics.log("AV 探测 容器=\(result.formatName) 时长=\(Int(result.duration))s 视频=\(AVProbe.codecName(video.codecId)) profile=\(video.profile) level=\(video.level) \(video.width)x\(video.height) 音频=[\(result.audios.map { AVProbe.codecName($0.codecId) }.joined(separator: ","))]")
-                guard AVProbe.videoSupported(video.codecId) else {
-                    self.fallback("系统 AV 不支持 \(AVProbe.codecName(video.codecId)) 编码，已自动切换 KSPlayer")
-                    return
-                }
-                if let audio = result.audios
-                    .filter({ AVProbe.audioSupported($0.codecId) })
-                    .min(by: { AVProbe.audioRank($0.codecId) < AVProbe.audioRank($1.codecId) }) {
-                    self.chosenAudioStream = audio.streamIndex
-                }
-                self.mode = .remux
-                self.startRemuxStream(at: self.startTime)
+                if self.handleDolbyVision(result) { return }
+                self.beginRemux(result: result)
             }
         }
     }
 
-    private func fallback(_ message: String) {
+    private func beginRemux(result: AVProbeResult) {
+        guard let video = result.video else {
+            fallback("系统 AV 打不开这个源，已自动切换 KSPlayer")
+            return
+        }
+        probe = result
+        knownDuration = result.duration
+        PlaybackDiagnostics.log("AV 探测 容器=\(result.formatName) 时长=\(Int(result.duration))s 视频=\(AVProbe.codecName(video.codecId)) profile=\(video.profile) level=\(video.level) \(video.width)x\(video.height) DV=\(result.isDolbyVision) 音频=[\(result.audios.map { AVProbe.codecName($0.codecId) }.joined(separator: ","))]")
+        guard AVProbe.videoSupported(video.codecId) else {
+            fallback("系统 AV 不支持 \(AVProbe.codecName(video.codecId)) 编码，已自动切换 KSPlayer")
+            return
+        }
+        if let audio = result.audios
+            .filter({ AVProbe.audioSupported($0.codecId) })
+            .min(by: { AVProbe.audioRank($0.codecId) < AVProbe.audioRank($1.codecId) }) {
+            chosenAudioStream = audio.streamIndex
+        }
+        mode = .remux
+        startRemuxStream(at: startTime)
+    }
+
+    private var switchTarget = "ksplayer"
+    private func fallback(_ message: String, to engine: String = "ksplayer") {
         guard mode != .fallback else { return }
+        switchTarget = engine
         mode = .fallback
         generation += 1
         readyTimeout?.cancel()
@@ -1324,8 +1394,8 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         player.replaceCurrentItem(with: nil)
         hlsServer.cancelSession()
         control?.isPlaying = true
-        PlaybackDiagnostics.log("AV 回退 KS：\(message)")
-        onFallbackToKS?(message)
+        PlaybackDiagnostics.log("AV 切内核 ->\(engine)：\(message)")
+        onEngineSwitch?(switchTarget, message)
     }
 
     private func startRemuxStream(at time: TimeInterval) {
@@ -1579,7 +1649,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         if mode == .remux, let probe, probe.audios.indices.contains(index) {
             let target = probe.audios[index]
             guard AVProbe.audioSupported(target.codecId) else {
-                onFallbackToKS?("系统 AV 不支持该音轨编码，已自动切换 KSPlayer")
+                fallback("系统 AV 不支持该音轨编码，已自动切换 KSPlayer")
                 return
             }
             chosenAudioStream = target.streamIndex
