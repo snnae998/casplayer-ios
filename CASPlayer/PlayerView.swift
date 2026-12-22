@@ -317,6 +317,19 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
 
         // FFmpeg 拆包 + VideoToolbox 硬解为主内核（MKV/H.265/HDR/杜比视界）
         KSOptions.isAutoPlay = true
+        // 钉死 KSMEPlayer 为唯一播放器类型，关掉 KSPlayer 默认的
+        // KSAVPlayer 首选 + 失败切 KSMEPlayer 两段式。两段式的祸害
+        // （1.06(10) 真机 PiP 黑屏+控件全死）：MKV 先建 KSAVPlayer
+        // 失败再换 KSMEPlayer，PiP 绑在 KSMEPlayer 的 displayLayer 上；
+        // 断流重连换新直链时 KSPlayerLayer.url 的 didSet 发现当前类型
+        // (KSMEPlayer) != 首选类型 (KSAVPlayer)，整台 player 换新实例，
+        // 旧 KSMEPlayer 连同 PiP controller/displayLayer 一起被弃，
+        // 新实例再失败切回新 KSMEPlayer——声音走新实例恢复，PiP 小窗
+        // 还绑旧 displayLayer 故全黑，系统控件发给旧 delegate 故全死。
+        // 钉死后重连走同一 KSMEPlayer 的 replace(url)，videoOutput/
+        // displayLayer/PiP controller 全程不变，画面与控件都不断。
+        KSOptions.firstPlayerType = KSMEPlayer.self
+        KSOptions.secondPlayerType = nil
         // 后台/PiP 播放：不开启时 KSPlayer 在 didEnterBackground 直接 pause，
         // PiP 小窗与后台状态互相打架，偶发中途退出 PiP 回播放页。
         KSOptions.canBackgroundPlay = true
