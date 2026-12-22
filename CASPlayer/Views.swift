@@ -1536,18 +1536,57 @@ struct SeriesDetailView: View {
                                       startPoint: .top, endPoint: .bottom)
         let scrim = LinearGradient(stops: scrimStops,
                                    startPoint: .top, endPoint: .bottom)
+        // 横版 KEY 图：容器被 0.88 倍宽下限撑高，清晰图实际高度远低于
+        // 容器，下沿落在整栈羽化刚开始处（只淡了一成），图一断就露横带，
+        // 下面露出的还是另一张竖版海报的模糊层。修法只动横版：延展层换
+        // 同一张横版图的模糊版，清晰层另加一层羽化、在自己下沿前淡完，
+        // 与模糊层无缝衔接；整栈羽化照旧长段淡到页面底色。竖版海报
+        // 铺满容器、羽化先走完，本来就无痕，保持原样不动。
+        let clearAspect = backdropImage.map { $0.size.width / max($0.size.height, 1) } ?? 0
+        let clearHeight = clearAspect > 0 ? contentWidth / clearAspect : imageHeight
+        let isLandscapeBackdrop = backdropImage != nil && clearAspect >= 1
+            && clearHeight < imageHeight - 1
+        // 清晰层羽化：下沿前约 50pt 起 smootherstep 淡到 0（脸部在
+        // 羽化起点之上保持清晰），下沿处不透明度严格为 0，无断口。
+        let clearFadeLength = min(50, clearHeight * 0.3)
+        let clearFadeStart = clearHeight > 0
+            ? max(0, 1 - clearFadeLength / clearHeight) : 0
+        var clearMaskStops: [Gradient.Stop] = [
+            .init(color: .white, location: 0),
+            .init(color: .white, location: clearFadeStart),
+        ]
+        for i in 1...20 {
+            let f = Double(i) / 20
+            let s = f * f * f * (f * (f * 6 - 15) + 10)  // smootherstep
+            clearMaskStops.append(.init(
+                color: .white.opacity(1 - s),
+                location: clearFadeStart + (1 - clearFadeStart) * CGFloat(f)))
+        }
+        let clearFadeMask = LinearGradient(stops: clearMaskStops,
+                                           startPoint: .top, endPoint: .bottom)
         return ZStack(alignment: .top) {
-            CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
-                image.resizable().scaledToFill()
-            } placeholder: { Color.secondary.opacity(0.2) }
-            .frame(width: width, height: height)
-            .blur(radius: 22)
-            .clipped()
-            .overlay(Color.black.opacity(0.25))
+            if isLandscapeBackdrop, let backdropImage {
+                // 同图模糊延展：与清晰图同源同色，下沿衔接无色差
+                Image(uiImage: backdropImage)
+                    .resizable().scaledToFill()
+                    .frame(width: width, height: height, alignment: .top)
+                    .blur(radius: 22)
+                    .clipped()
+                    .overlay(Color.black.opacity(0.25))
+            } else {
+                CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: { Color.secondary.opacity(0.2) }
+                .frame(width: width, height: height)
+                .blur(radius: 22)
+                .clipped()
+                .overlay(Color.black.opacity(0.25))
+            }
             if let backdropImage {
                 Image(uiImage: backdropImage)
                     .resizable().scaledToFit()
                     .frame(width: contentWidth, alignment: .top)
+                    .mask { isLandscapeBackdrop ? AnyView(clearFadeMask) : AnyView(Color.white) }
                     .transition(.opacity)
             } else {
                 CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
