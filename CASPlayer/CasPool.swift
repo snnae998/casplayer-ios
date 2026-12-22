@@ -477,8 +477,38 @@ actor CasPool {
         let respType = str(seriesDict, ["media_type", "kind"]) ?? str(root, ["media_type", "kind"])
         meta.isMovie = (respType ?? usedType) == "movie"
             || (meta.category?.hasPrefix("movie") ?? false)
+        // 详情按季返回：根字段 season 是本次返回的季，seasons 是全部季
+        // 列表，episodes 只有该季的集。不带 season 参数时服务端默认给
+        // seasons 的第一季——带第 0 季特别篇的剧（如动漫《遮天》seasons
+        // [0,1]）默认就落到特别篇，1 集且 sources 为空，正片季拿不到，
+        // 详情显示无集；多季剧也只能看到默认季。按 seasons 逐季带
+        // season 参数补拉并合并（安卓 seriesDetail 的 season 参数即此），
+        // 单季剧 seasons 只有一季、不多发请求。某季补拉失败不影响其余季。
+        var seasonJSONs: [Any] = [json]
+        let currentSeason = int(root, ["season"])
+        var seasonList: [Int] = []
+        if let rawSeasons = root["seasons"] as? [Any] {
+            for v in rawSeasons {
+                if let n = v as? NSNumber { seasonList.append(n.intValue) }
+                else if let s = v as? String, let n = Int(s) { seasonList.append(n) }
+                else if let d = v as? [String: Any],
+                        let n = int(d, ["season", "season_number", "seasonNumber"]) {
+                    seasonList.append(n)
+                }
+            }
+        }
+        for s in seasonList where s != currentSeason {
+            var q: [String: String] = ["season": String(s)]
+            if let usedType { q["media_type"] = usedType }
+            if let extra = try? await getJSON("/api/v1/series/\(tmdbId)", query: q) {
+                seasonJSONs.append(extra)
+            }
+        }
+        if meta.seasonCount == nil, !seasonList.isEmpty {
+            meta.seasonCount = seasonList.count
+        }
         var episodes: [EpisodeEntry] = []
-        collectEpisodes(json, into: &episodes)
+        for j in seasonJSONs { collectEpisodes(j, into: &episodes) }
         // 同 entry_id 去重，保留第一条
         var seen = Set<Int>()
         episodes = episodes.filter { seen.insert($0.id).inserted }
