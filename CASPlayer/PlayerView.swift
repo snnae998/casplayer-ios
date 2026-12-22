@@ -189,6 +189,7 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         control?.current = startTime
         control?.total = 0
         control?.isPlaying = true
+        playerView.beginNewPlayback(startTime: startTime)
         playerView.set(resource: KSPlayerResource(url: url, options: options, name: title))
     }
 
@@ -228,7 +229,7 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if isMovingFromParent || parent == nil {
+        if isMovingFromParent || isBeingDismissed || parent == nil {
             playerView.resetPlayer()
         }
     }
@@ -250,6 +251,27 @@ final class ProgressPlayerView: IOSVideoPlayerView {
 
     // 1.02 式：KSPlayer 自带顶/底控件照常显示。
 
+    /// 最近一次时间回调（判真播完用）。
+    private var lastCurrent: TimeInterval = 0
+    private var lastTotal: TimeInterval = 0
+    /// 本集结束/错误只上报一次，防状态连发重复跳集/重连。
+    private var terminalFired = false
+
+    func beginNewPlayback(startTime: TimeInterval) {
+        lastCurrent = startTime
+        lastTotal = 0
+        terminalFired = false
+        lastReport = -10
+    }
+
+    /// 真播完判定：进度须贴近总时长。
+    /// 直链中途断流时 FFmpeg 读到 EOF 也会报 playedToTheEnd，
+    /// 此时进度离结尾还远（播几分钟就「结束」），不能当播完跳下一集。
+    static func isGenuineEnd(current: TimeInterval, total: TimeInterval) -> Bool {
+        guard total > 0, current > 0 else { return false }
+        return current >= total - 15 || current >= total * 0.98
+    }
+
     override func player(layer: KSPlayerLayer, state: KSPlayerState) {
         super.player(layer: layer, state: state)
         currentLayer = layer
@@ -261,14 +283,27 @@ final class ProgressPlayerView: IOSVideoPlayerView {
         case .initialized, .preparing:
             break
         }
-        if state == .playedToTheEnd { onEnded?() }
+        if state == .playedToTheEnd, !terminalFired {
+            terminalFired = true
+            if Self.isGenuineEnd(current: lastCurrent, total: lastTotal) {
+                onEnded?()
+            } else {
+                // 提前「结束」= 直链断流，按错误走上层重新还原取链续播本集
+                onError?()
+            }
+        }
         // 直链若失效（seek 重连/CDN 拒 Range）会进 error，上层自动重新还原取链
-        if state == .error { onError?() }
+        if state == .error, !terminalFired {
+            terminalFired = true
+            onError?()
+        }
     }
     private var lastReport: TimeInterval = -10
 
     override func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
         super.player(layer: layer, currentTime: currentTime, totalTime: totalTime)
+        lastCurrent = currentTime
+        if totalTime > 0 { lastTotal = totalTime }
         onTime?(currentTime, totalTime)
         if currentTime - lastReport >= 5 || (totalTime > 0 && totalTime - currentTime < 5) {
             lastReport = currentTime
