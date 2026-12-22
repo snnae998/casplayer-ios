@@ -47,6 +47,11 @@ struct ScrollTopBar: ViewModifier {
 
 extension View {
     func scrollTopBar(_ title: String) -> some View { modifier(ScrollTopBar(title: title)) }
+    /// iPad 宽屏限宽居中：内容不超过 maxWidth，超出部分两侧留白；
+    /// 手机宽度小于限宽时无任何影响（版式数值不动）。
+    func padLimitedWidth(_ maxWidth: CGFloat) -> some View {
+        frame(maxWidth: maxWidth).frame(maxWidth: .infinity)
+    }
     /// 放进 ScrollView 内容最前面测滚动偏移（高度 0 不占版面）。
     var scrollOffsetMarker: some View {
         background(GeometryReader { geo in
@@ -186,7 +191,10 @@ struct PosterCard: View {
 
 struct FavoritesView: View {
     @State private var items: [SeriesItem] = []
-    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: hSizeClass == .regular ? 136 : 104), spacing: 12)]
+    }
 
     var body: some View {
         ScrollView {
@@ -210,6 +218,7 @@ struct FavoritesView: View {
                     }
                 }
                 .padding()
+                .padLimitedWidth(1024)
             }
         }
         .scrollTopBar("收藏")
@@ -222,6 +231,7 @@ struct FavoritesView: View {
 /// 独立搜索页：大标题 + 搜索框，输入防抖即搜；未输入时显示推荐观看（catalog 首页）。
 struct SearchView: View {
     @ObservedObject var state: AppState
+    @Environment(\.horizontalSizeClass) private var hSizeClass
     @State private var keyword = ""
     @State private var results: [SeriesItem] = []
     @State private var recommended: [SeriesItem] = []
@@ -232,7 +242,9 @@ struct SearchView: View {
     @State private var debounceTask: Task<Void, Never>?
     @State private var searchGeneration = 0
 
-    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: hSizeClass == .regular ? 136 : 104), spacing: 12)]
+    }
 
     var body: some View {
         ScrollView {
@@ -273,6 +285,7 @@ struct SearchView: View {
                 }
             }
             .padding()
+            .padLimitedWidth(1024)
         }
         .scrollTopBar("搜索")
         .background(Color(uiColor: .systemBackground))
@@ -514,6 +527,7 @@ struct AuthView: View {
 
 struct CatalogView: View {
     @ObservedObject var state: AppState
+    @Environment(\.horizontalSizeClass) private var hSizeClass
     @State private var items: [SeriesItem] = []
     @State private var page = 1
     @State private var hasMore = true
@@ -530,7 +544,9 @@ struct CatalogView: View {
     @State private var lastPageSignature: String?
     @State private var noFreshPages = 0
 
-    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: hSizeClass == .regular ? 136 : 104), spacing: 12)]
+    }
 
     var body: some View {
         ScrollView {
@@ -582,6 +598,7 @@ struct CatalogView: View {
                 }
             }
             .padding()
+            .padLimitedWidth(1024)
             if loading {
                 VStack(spacing: 8) {
                     ProgressView()
@@ -720,6 +737,11 @@ struct SeriesDetailView: View {
     let item: SeriesItem
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+    /// 外部播放未检测到提示：只在点按外链时短暂出现、自动消失，
+    /// 不再写进 errorText 常驻详情页（真机红字碍眼）。
+    @State private var externalNotice: String?
+    @State private var externalNoticeTask: Task<Void, Never>?
     /// 海报主色（RGB 0-1）：整页淡色渐变底，参考图式从背景延展到全页。
     @State private var tintRGB: (Double, Double, Double)?
     @State private var meta = SeriesMeta()
@@ -1248,15 +1270,23 @@ struct SeriesDetailView: View {
     private var seriesKey: String { item.tmdbId.map(String.init) ?? item.id }
 
     private func detailScroll(width: CGFloat) -> some View {
-        ScrollView {
+        // iPad 宽屏内容限宽 760 居中（大图高度按限宽算，不再占大半屏）；
+        // 手机宽度小于 760，contentWidth == width，版式数值原样不动。
+        let contentWidth = min(width, 760)
+        return ScrollView {
             ZStack(alignment: .top) {
-                immersiveBackdrop(width: width)
+                immersiveBackdrop(width: width, contentWidth: contentWidth)
                 VStack(alignment: .center, spacing: 10) {
-                header(width: width)
+                header(width: contentWidth)
                 infoBlock.padding(.horizontal, 24).padding(.top, -64)
                 if let errorText {
                     Text(errorText).foregroundStyle(.red)
                         .multilineTextAlignment(.center).padding(.horizontal, 24)
+                }
+                if let externalNotice {
+                    Text(externalNotice).foregroundStyle(.red)
+                        .multilineTextAlignment(.center).padding(.horizontal, 24)
+                        .transition(.opacity)
                 }
                 if loading {
                     ProgressView().padding()
@@ -1289,8 +1319,10 @@ struct SeriesDetailView: View {
                     episodeSections
                 }
                 }
+                .frame(width: contentWidth)
                 .padding(.bottom, 36)
             }
+            .frame(width: width)
         }
         .background(pageGradient.ignoresSafeArea())
         .ignoresSafeArea(edges: .top)
@@ -1328,7 +1360,7 @@ struct SeriesDetailView: View {
         // 平段盖过大图容器底边），否则页面渐变在该高度已变浅、与 scrim
         // 底端色不一致，容器下沿露一条可见分界。平段之后再渐变到 bottom。
         let screen = UIScreen.main.bounds
-        let backdropBottom = backdropImageHeight(width: screen.width) + 36
+        let backdropBottom = backdropImageHeight(width: min(screen.width, 760)) + 36
         let flat = min(0.85, max(0.55, (backdropBottom + 60) / max(screen.height, 1)))
         // 平段之后用 smoothstep 采样过渡到底色，平段末端斜率为 0，
         // 不在过渡起点留折线
@@ -1395,8 +1427,8 @@ struct SeriesDetailView: View {
     /// 沉浸背景：清晰图铺满到顶，图下沿起渐变淡出到页面底色，
     /// 剧名/副标题/年份压在这段渐变上（header 高度与之对齐），
     /// 图与标题之间不留模糊空区、无断层。
-    private func immersiveBackdrop(width: CGFloat) -> some View {
-        let imageHeight = backdropImageHeight(width: width)
+    private func immersiveBackdrop(width: CGFloat, contentWidth: CGFloat) -> some View {
+        let imageHeight = backdropImageHeight(width: contentWidth)
         // 渐变段占大图下部约三成：图下部渐渐融入主色底色（参考图式），
         // 不是硬边切断，也不是图外大片渐变空区；标题紧跟图下沿
         let height = imageHeight + 36
@@ -1433,17 +1465,18 @@ struct SeriesDetailView: View {
             .overlay(Color.black.opacity(0.25))
             // 清晰层铺满大图框（fill）：图本身占满约半屏，
             // 高度已按比例封顶保人脸，渐变只在下沿淡出
+            // 清晰层限宽居中（iPad 不全宽拉伸），两侧由下方全宽模糊层填充，无硬边
             if let backdropImage {
                 Image(uiImage: backdropImage)
                     .resizable().scaledToFill()
-                    .frame(width: width, height: height, alignment: .top)
+                    .frame(width: contentWidth, height: height, alignment: .top)
                     .clipped()
                     .transition(.opacity)
             } else {
                 CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
                     image.resizable().scaledToFill()
                 } placeholder: { Color.clear }
-                .frame(width: width, height: height, alignment: .top)
+                .frame(width: contentWidth, height: height, alignment: .top)
                 .clipped()
             }
         }
@@ -1725,7 +1758,16 @@ struct SeriesDetailView: View {
     private func openExternalPicker() {
         guard let target = displayTarget else { return }
         guard !ExternalPlayerPrefs.installedPlayers.isEmpty else {
-            errorText = "未检测到已安装的外部播放器（Infuse / nPlayer / VLC / SenPlayer）"
+            // 只在点按时提示几秒自动消失，不常驻详情页
+            externalNoticeTask?.cancel()
+            withAnimation(.easeInOut(duration: 0.2)) {
+                externalNotice = "未检测到已安装的外部播放器（Infuse / nPlayer / VLC / SenPlayer）"
+            }
+            externalNoticeTask = Task {
+                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.3)) { externalNotice = nil }
+            }
             return
         }
         let group = targetGroup(for: target)
@@ -1972,6 +2014,9 @@ struct SeriesDetailView: View {
     }
 
     private func episodeCard(_ group: [EpisodeEntry]) -> some View {
+        // iPad 宽屏集卡片放大（一屏多露），手机 205x115 原样
+        let cardWidth: CGFloat = hSizeClass == .regular ? 248 : 205
+        let cardHeight: CGFloat = cardWidth * 115 / 205
         let ep = group[0]
         let still = ep.stillURL ?? meta.backdropURL ?? meta.posterURL ?? item.posterURL
         let isCurrent = group.first?.id == scrollTargetGroupId
@@ -1983,7 +2028,7 @@ struct SeriesDetailView: View {
                 ZStack(alignment: .bottomLeading) {
                     AdaptiveRemoteImage(url: still, aspect: 16.0/9.0,
                                         placeholderIcon: "play.rectangle", fill: true)
-                    .frame(width: 205, height: 115)
+                    .frame(width: cardWidth, height: cardHeight)
                     if group.contains(where: { $0.id == playingId }) {
                         Image(systemName: "speaker.wave.2.fill")
                             .foregroundStyle(.white).padding(6)
@@ -2013,7 +2058,7 @@ struct SeriesDetailView: View {
                     .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                     .frame(height: 16, alignment: .topLeading)
             }
-            .frame(width: 205, alignment: .topLeading)
+            .frame(width: cardWidth, alignment: .topLeading)
             .fixedSize(horizontal: false, vertical: true)
         }
         .buttonStyle(.plain)
@@ -2715,6 +2760,7 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            .padLimitedWidth(720)
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("设置")
@@ -3421,6 +3467,7 @@ struct SeasonEpisodeListView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+                .padLimitedWidth(760)
             }
             .onAppear { scrollToHighlight(proxy) }
             .onChange(of: highlightGroupId) { _ in scrollToHighlight(proxy) }
