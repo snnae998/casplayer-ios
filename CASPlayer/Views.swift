@@ -820,8 +820,9 @@ struct SeriesDetailView: View {
 
     @State private var showPlayer = false
     @State private var playerNotice: String?
-    /// 系统 AV 内核编码不认时本集强制切 KSPlayer（换集重置）。
-    @State private var forceKSEngine = false
+    /// 本集强制内核：AV 编码不认切 KSPlayer、DV 源切 mpv（换集重置，
+    /// 下一集非 DV 回设置内核）。
+    @State private var engineOverride: String?
     @State private var showEpisodeList = false
     @State private var playerSourceChoices: [EpisodeEntry] = []
     /// 浮层按键（上一集/下一集/选集/关闭）随控制栏显隐：播放几秒自动全隐，点画面唤出/收起。
@@ -898,7 +899,7 @@ struct SeriesDetailView: View {
             playerSourceChoices = []
             playingId = nil
             playingEntry = nil
-            forceKSEngine = false
+            engineOverride = nil
         }) {
             // GeometryReader 取窗口尺寸（iPad 分屏/台前调度窗口≠屏幕，
             // 选集抽屉与提示条按窗口宽自适应，窄窗口不溢出）
@@ -952,18 +953,18 @@ struct SeriesDetailView: View {
                                    Task { await play(target) }; return true
                                },
                                onStop: { closePlayer() },
-                               engineOverride: forceKSEngine ? "ksplayer" : nil,
-                               onFallbackToKS: { message in
-                                   PlaybackDiagnostics.log("回退触发：\(message)")
+                               engineOverride: engineOverride,
+                               onEngineSwitch: { engine, message in
+                                   PlaybackDiagnostics.log("切内核触发 ->\(engine)：\(message)")
                                    playerControl.isPlaying = true
-                                   forceKSEngine = true
+                                   engineOverride = engine
                                    playerNotice = message
                                    Task {
                                        try? await Task.sleep(nanoseconds: 4_000_000_000)
                                        if playerNotice == message { playerNotice = nil }
                                    }
                                })
-                    .id(forceKSEngine)
+                    .id(engineOverride)
                     .ignoresSafeArea()
                 }
                 // 1.02 式浮层：上一集/下一集 + 选集/关闭，随控制栏显隐；
@@ -974,7 +975,7 @@ struct SeriesDetailView: View {
                     playerAdjacentButton(title: "下一集", icon: "forward.end.fill", offset: 1)
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, PlaybackPrefs.engine != "ksplayer" && !forceKSEngine ? 108 : 72)
+                .padding(.bottom, (engineOverride ?? PlaybackPrefs.engine) != "ksplayer" ? 108 : 72)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .opacity(playerControlsVisible ? 1 : 0)
                 .allowsHitTesting(playerControlsVisible)
@@ -990,7 +991,7 @@ struct SeriesDetailView: View {
                 .padding(.trailing, 20).padding(.top, 16)
                 .opacity(playerControlsVisible ? 1 : 0)
                 .allowsHitTesting(playerControlsVisible)
-                if PlaybackPrefs.engine != "ksplayer", !forceKSEngine {
+                if (engineOverride ?? PlaybackPrefs.engine) != "ksplayer" {
                     mpvBottomBar
                         .opacity(playerControlsVisible ? 1 : 0)
                         .allowsHitTesting(playerControlsVisible)
@@ -2534,7 +2535,7 @@ struct SeriesDetailView: View {
             reconnecting = false
         }
         PlaybackDiagnostics.log("准备播放 集=\(episodeShort(ep)) 重连=\(isReconnect) 续播点=\(resumeAt.map { Int($0) } ?? -1)")
-        if ep.id != playingId { forceKSEngine = false }
+        if ep.id != playingId { engineOverride = nil }
         let inPlayer = showPlayer
         preparingId = ep.id
         errorText = nil
