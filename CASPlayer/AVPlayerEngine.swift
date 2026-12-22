@@ -1166,7 +1166,24 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         _ pictureInPictureController: AVPictureInPictureController,
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
     ) {
+        PlaybackDiagnostics.log("AV PiP 还原回播放页")
         completionHandler(true)
+    }
+
+    func pictureInPictureControllerWillStartPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController) {
+        PlaybackDiagnostics.log("AV PiP 将启动")
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController) {
+        PlaybackDiagnostics.log("AV PiP 已停止")
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        failedToStartPictureInPictureWithError error: Error) {
+        PlaybackDiagnostics.log("AV PiP 启动失败：\(error.localizedDescription)")
     }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
