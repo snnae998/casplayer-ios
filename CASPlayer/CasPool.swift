@@ -215,10 +215,63 @@ actor CasPool {
         return (data, resp)
     }
 
-    func logout() {
+    /// 退出登录：先请求后台吊销本机授权（指南 §9：GET /auth/apps 列
+    /// 授权、DELETE /auth/apps/{app_id} 吊销，应用令牌可用），避免旧
+    /// 授权占 5 条名额；吊销失败不阻塞退出，照常清本地令牌。
+    func logout(revoke: Bool = true) async {
+        if revoke { await revokeOwnAuthorization() }
         Keychain.delete("caspool_access")
         Keychain.delete("caspool_refresh")
         Keychain.delete("caspool_access_exp")
+    }
+
+    private func revokeOwnAuthorization() async {
+        do {
+            let token = try await validAccessToken()
+            var req = URLRequest(url: CasPoolConfig.base
+                .appendingPathComponent("/api/v1/auth/apps"))
+            req.timeoutInterval = 5
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (data, resp) = try await send(req, retry403: true)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let json = try? JSONSerialization.jsonObject(with: data)
+            else { return }
+            // 列表形态不确定：顶层数组或 {items/apps/data: [...]}
+            var list: [[String: Any]] = []
+            if let arr = json as? [[String: Any]] { list = arr }
+            else if let dict = json as? [String: Any] {
+                for key in ["items", "apps", "data", "authorizations"] {
+                    if let arr = dict[key] as? [[String: Any]] { list = arr; break }
+                }
+            }
+            func field(_ d: [String: Any], _ keys: [String]) -> String? {
+                for k in keys {
+                    if let s = d[k] as? String, !s.isEmpty { return s }
+                    if let n = d[k] as? NSNumber { return n.stringValue }
+                }
+                return nil
+            }
+            // 只吊销本机这条：优先 device_id 精确匹配，其次设备名；
+            // 都对不上且本应用只有一条时才删那条，防误删其他设备授权。
+            let mine = list.filter {
+                field($0, ["client_id"]) == CasPoolConfig.clientID
+                    || field($0, ["device_id"]) == deviceID
+            }
+            let target = mine.first { field($0, ["device_id"]) == deviceID }
+                ?? mine.first { field($0, ["device_name"]) == deviceName }
+                ?? (mine.count == 1 ? mine.first : nil)
+            guard let target,
+                  let appID = field(target, ["app_id", "id", "authorization_id"])
+            else { return }
+            var del = URLRequest(url: CasPoolConfig.base
+                .appendingPathComponent("/api/v1/auth/apps/\(appID)"))
+            del.httpMethod = "DELETE"
+            del.timeoutInterval = 5
+            del.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            _ = try? await send(del)
+        } catch {
+            // 吊销失败不阻塞退出
+        }
     }
 
     /// 当前授权账号名（设置页展示）；接口字段形态不确定，递归找常见键，找不到返回 nil。
@@ -318,7 +371,7 @@ actor CasPool {
             guard code == 200 else {
                 // 429 是限流不是令牌失效：不清令牌，按 Retry-After 提示退避；
                 // 其余刷新失败即清令牌，不重试旧 refresh（指南 §7.2/§8.1）
-                if code != 429 { self.logout() }
+                if code != 429 { await self.logout(revoke: false) }
                 throw self.httpError(resp, data)
             }
             let token = try JSONDecoder().decode(TokenResponse.self, from: data)
