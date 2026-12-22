@@ -484,6 +484,18 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         PlaybackAudioSession.activate()
         playerView.beginNewPlayback(startTime: startTime)
         playerView.loadResource(url: url, title: title, options: options)
+        // 回退重建路径（AV 失败切 KS，.id 重建）viewDidLoad 时视图可能
+        // 还没进窗口，KSOptions.isAutoPlay 未必触发；显式 play 兜底，
+        // 防黑屏暂停 00:00（1.06(12) 真机）。
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.control?.isPlaying ?? true else { return }
+            self.playerView.play()
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if control?.isPlaying ?? true { playerView.play() }
     }
 
     // MARK: - 自定义控件层命令

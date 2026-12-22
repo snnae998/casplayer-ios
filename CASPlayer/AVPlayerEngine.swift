@@ -200,6 +200,7 @@ final class AVHLSServer {
     /// 开新拆封装会话，返回 playlist URL；旧会话立即取消。
     func beginSession(source: URL, start: TimeInterval, audioStream: Int,
                       onActualStart: @escaping (TimeInterval) -> Void,
+                      onReady: @escaping () -> Void,
                       onError: @escaping (String) -> Void) -> URL? {
         guard ensureListening(), port > 0 else { return nil }
         cancelSession()
@@ -213,7 +214,8 @@ final class AVHLSServer {
         }
         let session = RemuxSession(server: self, source: source, start: start,
                                    audioStream: audioStream, dir: dir,
-                                   onActualStart: onActualStart, onError: onError)
+                                   onActualStart: onActualStart, onReady: onReady,
+                                   onError: onError)
         lock.lock()
         self.session = session
         self.sessionDir = dir
@@ -246,6 +248,7 @@ final class AVHLSServer {
     private func respond(_ connection: NWConnection, request: String) {
         let lines = request.split(separator: "\r\n").map(String.init)
         let firstLine = lines.first ?? ""
+        let method = firstLine.split(separator: " ").first.map(String.init) ?? "GET"
         let path = firstLine.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         var rangeHeader: String?
         for line in lines.dropFirst() where line.lowercased().hasPrefix("range:") {
@@ -271,8 +274,18 @@ final class AVHLSServer {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { connection.cancel(); return }
             var data: Data?
-            for _ in 0..<200 {
-                if let d = try? Data(contentsOf: file), !d.isEmpty { data = d; break }
+            for _ in 0..<300 {
+                if let d = try? Data(contentsOf: file), !d.isEmpty {
+                    if parts[1].hasSuffix(".m3u8") {
+                        data = d; break // playlist 由 temp_file 原子改名，读到即完整
+                    }
+                    // init/分片可能还在写：大小稳定两次才伺服，防截断喂流
+                    Thread.sleep(forTimeInterval: 0.15)
+                    if let d2 = try? Data(contentsOf: file), d2.count == d.count {
+                        data = d2; break
+                    }
+                    continue
+                }
                 Thread.sleep(forTimeInterval: 0.1)
             }
             guard let data else {
@@ -282,17 +295,24 @@ final class AVHLSServer {
             if let rangeHeader, let (lo, hi) = Self.parseRange(rangeHeader, total: data.count) {
                 let slice = data.subdata(in: lo..<(hi + 1))
                 self.send(connection, status: "206 Partial Content", type: type,
-                          body: slice, contentRange: "bytes \(lo)-\(hi)/\(data.count)")
+                          body: slice, contentRange: "bytes \(lo)-\(hi)/\(data.count)",
+                          headOnly: method == "HEAD")
             } else {
-                self.send(connection, status: "200 OK", type: type, body: data)
+                self.send(connection, status: "200 OK", type: type, body: data,
+                          headOnly: method == "HEAD")
             }
         }
     }
 
     private static func parseRange(_ header: String, total: Int) -> (Int, Int)? {
         guard header.hasPrefix("bytes=") else { return nil }
-        let spec = header.dropFirst(6).split(separator: "-")
+        let spec = header.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
         guard spec.count == 2 else { return nil }
+        if spec[0].isEmpty {
+            // 后缀范围 bytes=-N：取最后 N 字节
+            guard let n = Int(spec[1]), n > 0 else { return nil }
+            return (max(0, total - n), total - 1)
+        }
         let lo = Int(spec[0]) ?? 0
         let hi = spec[1].isEmpty ? total - 1 : min(Int(spec[1]) ?? total - 1, total - 1)
         guard lo >= 0, lo < total, hi >= lo else { return nil }
@@ -300,17 +320,21 @@ final class AVHLSServer {
     }
 
     private func send(_ connection: NWConnection, status: String, type: String,
-                      body: Data, contentRange: String? = nil) {
+                      body: Data, contentRange: String? = nil, headOnly: Bool = false) {
         var header = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\n"
         header += "Content-Length: \(body.count)\r\nAccept-Ranges: bytes\r\n"
         header += "Cache-Control: no-store\r\nConnection: close\r\n"
         if let contentRange { header += "Content-Range: \(contentRange)\r\n" }
         header += "\r\n"
         var payload = Data(header.utf8)
-        payload.append(body)
-        connection.send(content: payload, completion: .contentProcessed { _ in
-            connection.cancel()
-        })
+        if !headOnly { payload.append(body) }
+        // 1.06(12) AV -16041 嫌疑根因：旧写法 send 后在 contentProcessed
+        // 回调里立即 cancel()，contentProcessed 只表示数据交给传输层、
+        // 未必已送达，cancel 发 RST 会把还在途中的大分片/init 截断，
+        // AVPlayer 拿到残缺 fMP4 即解析失败。改 finalMessage+isComplete：
+        // 系统把数据全部发出后发 FIN 优雅关闭，不再手动 cancel。
+        connection.send(content: payload, contentContext: .finalMessage,
+                        isComplete: true, completion: .contentProcessed { _ in })
     }
 }
 
@@ -324,13 +348,16 @@ final class RemuxSession {
     private let audioStream: Int
     private let dir: URL
     private let onActualStart: (TimeInterval) -> Void
+    private let onReady: () -> Void
     private let onError: (String) -> Void
+    private var readyFired = false
     private var cancelled = false
     private var generated: TimeInterval = 0
     private let lock = NSLock()
 
     init(server: AVHLSServer, source: URL, start: TimeInterval, audioStream: Int,
          dir: URL, onActualStart: @escaping (TimeInterval) -> Void,
+         onReady: @escaping () -> Void,
          onError: @escaping (String) -> Void) {
         self.server = server
         self.source = source
@@ -338,6 +365,7 @@ final class RemuxSession {
         self.audioStream = audioStream
         self.dir = dir
         self.onActualStart = onActualStart
+        self.onReady = onReady
         self.onError = onError
     }
 
@@ -540,6 +568,15 @@ final class RemuxSession {
             lock.lock()
             if mediaTime > generated { generated = mediaTime }
             lock.unlock()
+            if !readyFired,
+               FileManager.default.fileExists(
+                   atPath: dir.appendingPathComponent("seg00000.m4s").path) {
+                // 首分片已由 temp_file 改名落盘（完整），这时才让 AVPlayer
+                // 拉 playlist：避免它对着零分片的 event playlist 轮询/
+                // 在 init 还没写完时就去拉，起播更稳也更快。
+                readyFired = true
+                onReady()
+            }
         }
         if !isCancelled {
             _ = av_write_trailer(output)
@@ -715,9 +752,19 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
     private func fallback(_ message: String) {
         guard mode != .fallback else { return }
         mode = .fallback
+        generation += 1
         readyTimeout?.cancel()
+        // 先摘观察者再 pause：否则 rateObservation 把 paused 写进
+        // control.isPlaying=false，回退重建的 KS 控件层以为是暂停态，
+        // 黑屏停在 00:00 不自动播（1.06(12) 真机截图）。
+        statusObservation?.invalidate(); statusObservation = nil
+        rateObservation?.invalidate(); rateObservation = nil
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
         player.pause()
+        player.replaceCurrentItem(with: nil)
         hlsServer.cancelSession()
+        control?.isPlaying = true
         onFallbackToKS?(message)
     }
 
@@ -730,7 +777,8 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         offset = time
         // 本地 HLS 投屏到电视会让电视去拉 127.0.0.1，必失败；拆封装模式关投屏
         player.allowsExternalPlayback = false
-        guard let playlist = hlsServer.beginSession(
+        var playlistURL: URL?
+        playlistURL = hlsServer.beginSession(
             source: source, start: time, audioStream: chosenAudioStream,
             onActualStart: { [weak self] actual in
                 DispatchQueue.main.async {
@@ -738,16 +786,31 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
                     self.offset = actual
                 }
             },
+            onReady: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, gen == self.generation,
+                          self.mode == .remux, let playlistURL else { return }
+                    self.playItem(AVPlayerItem(url: playlistURL), seekTo: 0)
+                }
+            },
             onError: { [weak self] reason in
                 DispatchQueue.main.async {
                     guard let self, gen == self.generation else { return }
                     self.handleItemFailure(reason: reason)
                 }
-            }) else {
+            })
+        guard playlistURL != nil else {
             fallback("系统 AV 拆封装服务启动失败，已自动切换 KSPlayer")
             return
         }
-        playItem(AVPlayerItem(url: playlist), seekTo: 0)
+        // 首分片迟迟不来（源打开慢/断流）也别无限等：45 秒回退 KS
+        readyTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, gen == self.generation, !self.startedPlaying else { return }
+            self.handleItemFailure(reason: "拆封装首分片超时")
+        }
+        readyTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45, execute: timeout)
     }
 
     private func playItem(_ item: AVPlayerItem, seekTo time: TimeInterval) {
@@ -758,8 +821,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
             DispatchQueue.main.async {
                 guard let self, self.player.currentItem === item else { return }
                 if item.status == .failed {
-                    let code = (item.error as NSError?)?.code ?? 0
-                    self.handleItemFailure(reason: "AVPlayer \(code)")
+                    self.handleItemFailure(reason: Self.describe(item.error, item: item))
                 }
             }
         }
@@ -781,6 +843,25 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         }
         readyTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
+    }
+
+    /// 回退提示带完整错误证据：domain+code+底层错误+errorLog 末条，
+    /// 下次真机失败截图即可定位（-16041 无公开文档含义）。
+    private static func describe(_ error: Error?, item: AVPlayerItem) -> String {
+        var parts: [String] = []
+        if let e = error as NSError? {
+            parts.append("\(e.domain) \(e.code)")
+            if let under = e.userInfo[NSUnderlyingErrorKey] as? NSError {
+                parts.append("底层 \(under.domain) \(under.code)")
+            }
+        }
+        if let log = item.errorLog()?.events.last {
+            parts.append("日志 \(log.errorDomain) \(log.errorStatusCode)")
+            if let comment = log.errorComment, !comment.isEmpty {
+                parts.append(String(comment.prefix(60)))
+            }
+        }
+        return parts.isEmpty ? "AVPlayer 未知错误" : parts.joined(separator: "，")
     }
 
     private func beginPlayback() {
@@ -860,8 +941,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
     @objc private func itemFailed(_ note: Notification) {
         guard let item = note.object as? AVPlayerItem,
               item === player.currentItem else { return }
-        let code = (item.error as NSError?)?.code ?? 0
-        handleItemFailure(reason: "AVPlayer \(code)")
+        handleItemFailure(reason: Self.describe(item.error, item: item))
     }
 
     // MARK: - PlayerEngine

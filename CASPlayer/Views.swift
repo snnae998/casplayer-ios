@@ -919,6 +919,7 @@ struct SeriesDetailView: View {
                                onStop: { closePlayer() },
                                engineOverride: forceKSEngine ? "ksplayer" : nil,
                                onFallbackToKS: { message in
+                                   playerControl.isPlaying = true
                                    forceKSEngine = true
                                    playerNotice = message
                                    Task {
