@@ -79,13 +79,42 @@ jobs:
           for plist in "$APP"/Frameworks/*.framework/Info.plist; do
             /usr/libexec/PlistBuddy -c "Set :MinimumOSVersion 15.0" "$plist" 2>/dev/null || true
           done
+          # Mach-O LC_BUILD_VERSION minos 同样有写成 100.0.0 的（libass/libcrypto/
+          # libdav1d/libdovi/libfontconfig/libfreetype/libharfbuzz/libopus/libsrt/
+          # libssl/lcms2 共 11 个），只改 Info.plist 不够：dyld 按 minos 判版本，
+          # iOS 15 上真被加载会直接拒。逐个 vtool 改回 minos 15.0（sdk 保持原值）。
+          for fw in "$APP"/Frameworks/*.framework; do
+            name=$(basename "$fw" .framework)
+            bin="$fw/$name"
+            minos=$(vtool -show-build "$bin" | awk '/minos/{print $2; exit}')
+            sdk=$(vtool -show-build "$bin" | awk '/sdk/{print $2; exit}')
+            echo "$name minos=$minos sdk=$sdk"
+            major=${minos%%.*}
+            if [ "$major" -gt 15 ]; then
+              vtool -set-build-version ios 15.0 "$sdk" -replace -output "$bin.tmp" "$bin"
+              mv "$bin.tmp" "$bin"
+              echo "  -> minos fixed to 15.0"
+            fi
+          done
+          # 全查校验：主程序 + 全部框架 minos 必须 ≤15.0，否则构建失败
+          for bin in "$APP/CASPlayer" "$APP"/Frameworks/*.framework/*; do
+            [ -f "$bin" ] || continue
+            case "$bin" in *.plist|*.swiftmodule|*.h|*.modulemap) continue;; esac
+            minos=$(vtool -show-build "$bin" 2>/dev/null | awk '/minos/{print $2; exit}')
+            [ -n "$minos" ] || continue
+            major=${minos%%.*}
+            if [ "$major" -gt 15 ]; then
+              echo "ERROR: $bin minos=$minos > 15.0"; exit 1
+            fi
+          done
+          echo "--- all binaries minos <= 15.0 OK ---"
           mkdir -p Payload
           cp -R "$APP" Payload/
-          zip -qry CASPlayer-1.06-build5-unsigned.ipa Payload
-          ls -lh CASPlayer-1.06-build5-unsigned.ipa
-          unzip -l CASPlayer-1.06-build5-unsigned.ipa | head -20
+          zip -qry CASPlayer-1.06-build6-unsigned.ipa Payload
+          ls -lh CASPlayer-1.06-build6-unsigned.ipa
+          unzip -l CASPlayer-1.06-build6-unsigned.ipa | head -20
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CASPlayer-1.06-build5-unsigned-ipa
-          path: CASPlayer-1.06-build5-unsigned.ipa
+          name: CASPlayer-1.06-build6-unsigned-ipa
+          path: CASPlayer-1.06-build6-unsigned.ipa

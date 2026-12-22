@@ -20,7 +20,7 @@ targets:
       properties:
         CFBundleDisplayName: CASPlayer
         CFBundleShortVersionString: "1.06"
-        CFBundleVersion: "5"
+        CFBundleVersion: "6"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

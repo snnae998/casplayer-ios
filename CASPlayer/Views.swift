@@ -492,6 +492,7 @@ struct AuthView: View {
             .disabled(working || started)
         }
         .padding(28)
+        .padLimitedWidth(560)
         .navigationTitle("CASPlayer")
     }
 
@@ -853,7 +854,7 @@ struct SeriesDetailView: View {
 
     var body: some View {
         GeometryReader { geo in
-            detailScroll(width: geo.size.width)
+            detailScroll(width: geo.size.width, height: geo.size.height)
                 .navigationBarHidden(true)
         }
         // 点集弹出全屏播放器并强制横屏，退出回详情竖屏；详情不再内嵌播放器
@@ -876,6 +877,9 @@ struct SeriesDetailView: View {
             playingId = nil
             playingEntry = nil
         }) {
+            // GeometryReader 取窗口尺寸（iPad 分屏/台前调度窗口≠屏幕，
+            // 选集抽屉与提示条按窗口宽自适应，窄窗口不溢出）
+            GeometryReader { playerGeo in
             ZStack(alignment: .topTrailing) {
                 Color.black.ignoresSafeArea()
                 if let playURL {
@@ -918,7 +922,7 @@ struct SeriesDetailView: View {
                         .allowsHitTesting(playerControlsVisible)
                 }
                 if showEpisodeList {
-                    playerEpisodeList
+                    playerEpisodeList(windowWidth: playerGeo.size.width)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
@@ -929,11 +933,15 @@ struct SeriesDetailView: View {
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(.black.opacity(0.65), in: Capsule())
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.horizontal, 120)
+                        .padding(.horizontal, min(120, playerGeo.size.width * 0.12))
                         .padding(.top, 18)
                         .allowsHitTesting(false)
                 }
             }
+            }
+            // 全屏播放隐藏状态栏（iPad/手机一致沉浸；statusBar(hidden:)
+            // iOS 13+ 可用，15–27 全覆盖，新版 statusBarHidden 要 iOS 16）
+            .statusBar(hidden: true)
             .onAppear {
                 Orientation.landscape(); showPlayerControls()
                 // 定时关闭：开播起算，到点退出播放器
@@ -1099,7 +1107,7 @@ struct SeriesDetailView: View {
 
     /// 播放器内选集：右侧抽屉列全部集，点集直接跳集不用退出；
     /// 多来源集先在抽屉内选来源。
-    private var playerEpisodeList: some View {
+    private func playerEpisodeList(windowWidth: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 if playerSourceChoices.isEmpty {
@@ -1179,7 +1187,8 @@ struct SeriesDetailView: View {
             }
         }
         .foregroundStyle(.white)
-        .frame(width: 340)
+        // iPad 分屏窄窗口（约 320pt）抽屉不能比窗口还宽
+        .frame(width: min(340, windowWidth * 0.86))
         .frame(maxHeight: .infinity)
         .background(Color.black.opacity(0.88))
         .overlay(alignment: .leading) {
@@ -1271,7 +1280,7 @@ struct SeriesDetailView: View {
 
     private var seriesKey: String { item.tmdbId.map(String.init) ?? item.id }
 
-    private func detailScroll(width: CGFloat) -> some View {
+    private func detailScroll(width: CGFloat, height: CGFloat) -> some View {
         // iPad 宽屏内容限宽 760 居中（大图高度按限宽算，不再占大半屏）；
         // 手机宽度小于 760，contentWidth == width，版式数值原样不动。
         let contentWidth = min(width, 760)
@@ -1326,7 +1335,7 @@ struct SeriesDetailView: View {
             }
             .frame(width: width)
         }
-        .background(pageGradient.ignoresSafeArea())
+        .background(pageGradient(windowWidth: width, windowHeight: height).ignoresSafeArea())
         .ignoresSafeArea(edges: .top)
     }
 
@@ -1354,16 +1363,16 @@ struct SeriesDetailView: View {
             : blended(tintColor, toward: .white, 0.66)
     }
 
-    private var pageGradient: LinearGradient {
+    private func pageGradient(windowWidth: CGFloat, windowHeight: CGFloat) -> LinearGradient {
         let bottom = colorScheme == .dark
             ? blended(tintColor, toward: .black, 0.80)
             : blended(tintColor, toward: .white, 0.84)
         // 大图下沿以下一小段内页面底色与 scrim 收尾色严格同色（pageTopColor
         // 平段盖过大图容器底边），否则页面渐变在该高度已变浅、与 scrim
         // 底端色不一致，容器下沿露一条可见分界。平段之后再渐变到 bottom。
-        let screen = UIScreen.main.bounds
-        let backdropBottom = backdropImageHeight(width: min(screen.width, 760)) + 36
-        let flat = min(0.85, max(0.55, (backdropBottom + 60) / max(screen.height, 1)))
+        // 按窗口尺寸算（iPad 分屏/台前调度窗口≠屏幕，用 UIScreen 会算错平段）
+        let backdropBottom = backdropImageHeight(width: min(windowWidth, 760)) + 36
+        let flat = min(0.85, max(0.55, (backdropBottom + 60) / max(windowHeight, 1)))
         // 平段之后用 smoothstep 采样过渡到底色，平段末端斜率为 0，
         // 不在过渡起点留折线
         var stops: [Gradient.Stop] = [
@@ -2297,6 +2306,8 @@ struct SeriesDetailView: View {
                 }
                 .background(Color(.systemBackground),
                             in: RoundedRectangle(cornerRadius: 28))
+                // iPad 宽屏弹层限宽居中，不全宽拉伸；手机无影响
+                .frame(maxWidth: 560)
                 .padding(.horizontal, 8).padding(.bottom, 8)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
