@@ -956,6 +956,8 @@ struct SeriesDetailView: View {
         .task { await load() }
         .onAppear {
             if !showPlayer { Orientation.portrait() }
+            externalNoticeTask?.cancel()
+            externalNotice = nil
             progressTick += 1
             if let group = pendingPlayGroup {
                 pendingPlayGroup = nil
@@ -1754,22 +1756,22 @@ struct SeriesDetailView: View {
         }
     }
 
-    /// 弹底部 Sheet：只列已装播放器（canOpenURL 检测）；一个没装直接提示不弹。
+    /// 红字提示只在真打不开外部播放器时短暂出现，主线程清除，绝不常驻。
+    private func showExternalNotice(_ text: String) {
+        externalNoticeTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) { externalNotice = text }
+        externalNoticeTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.3)) { externalNotice = nil }
+        }
+    }
+
+    /// 弹底部 Sheet：检测到已装的只列已装；一个没检测到也照常弹四个
+    /// 供用户点选尝试（canOpenURL 在个别设备/版本会误报 false，
+    /// 不能因此整页红字拦死），真打不开时才短暂提示。
     private func openExternalPicker() {
         guard let target = displayTarget else { return }
-        guard !ExternalPlayerPrefs.installedPlayers.isEmpty else {
-            // 只在点按时提示几秒自动消失，不常驻详情页
-            externalNoticeTask?.cancel()
-            withAnimation(.easeInOut(duration: 0.2)) {
-                externalNotice = "未检测到已安装的外部播放器（Infuse / nPlayer / VLC / SenPlayer）"
-            }
-            externalNoticeTask = Task {
-                try? await Task.sleep(nanoseconds: 3_500_000_000)
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 0.3)) { externalNotice = nil }
-            }
-            return
-        }
         let group = targetGroup(for: target)
         if group.count == 1 {
             externalEntry = group[0]
@@ -2255,7 +2257,7 @@ struct SeriesDetailView: View {
                         .font(.system(size: 13)).foregroundStyle(.secondary)
                         .padding(.top, 4)
                     HStack(spacing: 0) {
-                        ForEach(ExternalPlayerPrefs.installedPlayers, id: \.id) { player in
+                        ForEach(ExternalPlayerPrefs.pickerPlayers, id: \.id) { player in
                             Button {
                                 openExternal(player)
                             } label: {
@@ -2349,13 +2351,15 @@ struct SeriesDetailView: View {
                 return
             }
             UIApplication.shared.open(url) { opened in
-                if opened {
-                    ProgressStore.saveLastPlayed(seriesKey: seriesKey, entry: ep)
-                    selectedGroupId = targetGroup(for: ep).first?.id
-                    progressTick += 1
-                    if let notice = restored.notice { errorText = notice }
-                } else {
-                    errorText = "打不开 \(player.name)，请确认已安装"
+                DispatchQueue.main.async {
+                    if opened {
+                        ProgressStore.saveLastPlayed(seriesKey: seriesKey, entry: ep)
+                        selectedGroupId = targetGroup(for: ep).first?.id
+                        progressTick += 1
+                        if let notice = restored.notice { errorText = notice }
+                    } else {
+                        showExternalNotice("打不开 \(player.name)，请确认已安装")
+                    }
                 }
             }
         } catch {
@@ -2420,19 +2424,28 @@ enum ExternalPlayerPrefs {
         Player(id: "vlc", name: "VLC"),
         Player(id: "senplayer", name: "SenPlayer"),
     ]
-    /// canOpenURL 探测（scheme 已登记 LSApplicationQueriesSchemes）。
+    /// canOpenURL 探测（scheme 均已登记 LSApplicationQueriesSchemes）。
+    /// 每家多 scheme 任一命中即算已装，降误报。
     static var installedPlayers: [Player] {
         players.filter { player in
-            let probe: String
+            let probes: [String]
             switch player.id {
-            case "infuse": probe = "infuse://"
-            case "nplayer": probe = "nplayer-https://"
-            case "vlc": probe = "vlc-x-callback://"
-            default: probe = "senplayer://"
+            case "infuse": probes = ["infuse://"]
+            case "nplayer": probes = ["nplayer-https://", "nplayer-http://"]
+            case "vlc": probes = ["vlc-x-callback://", "vlc://"]
+            default: probes = ["senplayer://", "senplayer.com://"]
             }
-            guard let url = URL(string: probe) else { return false }
-            return UIApplication.shared.canOpenURL(url)
+            return probes.contains { probe in
+                guard let url = URL(string: probe) else { return false }
+                return UIApplication.shared.canOpenURL(url)
+            }
         }
+    }
+    /// 弹层列表：检测到已装只列已装；全没检测到列全部四个供尝试，
+    /// 避免 canOpenURL 误报时用户无路可走。
+    static var pickerPlayers: [Player] {
+        let installed = installedPlayers
+        return installed.isEmpty ? players : installed
     }
     static var defaultId: String? {
         get { UserDefaults.standard.string(forKey: "external_player_default") }
@@ -2605,6 +2618,13 @@ func maskAccount(_ raw: String) -> String {
 /// 设置页按目标图：片池大卡 + 分组白卡，图标浅灰圆底；
 /// 所有填写项收进二级页，主页只露状态行与开关。
 struct SettingsView: View {
+    /// 测试版显示「1.06 (3)」；正式版只显「1.06」（构建号为 0 时）。
+    static var versionLabel: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        return (b.isEmpty || b == "0") ? v : "\(v) (\(b))"
+    }
+
     @ObservedObject var state: AppState
     @State private var cloudUser = ""
     @State private var hasTMDBKey = false
@@ -2751,8 +2771,7 @@ struct SettingsView: View {
                 }
 
                 section("关于") {
-                    infoRow("info.circle.fill", .blue, "版本",
-                            Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+                    infoRow("info.circle.fill", .blue, "版本", Self.versionLabel)
                     divider
                     infoRow("play.rectangle.fill", .green, "播放内核",
                             PlaybackPrefs.engineLabel(PlaybackPrefs.engine))
