@@ -3579,12 +3579,16 @@ struct SeasonEpisodeListView: View {
 }
 
 /// 详情页隐藏底部页签（iOS 16+），iOS 15 靠底部留白避免遮挡集卡。
+/// 同时挂侧滑返回探针：详情页/整季列表左边缘右滑回上一页。
 struct HideTabBar: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(iOS 16.0, *) {
-            content.toolbar(.hidden, for: .tabBar)
-        } else {
-            content
+        Group {
+            if #available(iOS 16.0, *) {
+                content.toolbar(.hidden, for: .tabBar)
+            } else {
+                content
+            }
         }
+        .background(SwipeBackEnabler())
     }
 }
