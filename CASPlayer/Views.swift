@@ -2827,6 +2827,7 @@ struct SettingsView: View {
     @AppStorage("sleep_timer_minutes") private var sleepMinutes = 0
     @AppStorage("player_engine") private var playerEngine = "ksplayer"
     @State private var cacheSize: Int64 = 0
+    @State private var poolDomain = CasPoolConfig.baseText
     @State private var confirmClearCache = false
     @State private var sweepStatus = ""
 
@@ -2835,6 +2836,16 @@ struct SettingsView: View {
             Color.clear.frame(height: 0).scrollOffsetMarker
             VStack(alignment: .leading, spacing: 26) {
                 poolCard
+
+                section("片池", footer: "片池换域名时在这里改，改后立即生效") {
+                    NavigationLink {
+                        PoolDomainEditView(poolDomain: $poolDomain)
+                    } label: {
+                        navRow("globe", .teal, "片池域名",
+                               URL(string: poolDomain)?.host ?? poolDomain)
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 section("天翼云盘", footer: sweepStatus.isEmpty
                         ? "自动还原个人云文件夹并获取播放直链；过期文件删进回收站"
@@ -2999,6 +3010,7 @@ struct SettingsView: View {
         cloudUser = Keychain.get("cloud189_user") ?? ""
         hasTMDBKey = TMDB.apiKey != nil
         restoreFolder = Cloud189.restoreFolderName
+        poolDomain = CasPoolConfig.baseText
         await state.refresh()
     }
 
@@ -3134,6 +3146,45 @@ struct SettingsView: View {
 }
 
 // MARK: 设置二级页
+
+/// 片池域名填写（二级页）：默认 caspool.339669.xyz，可改可恢复默认。
+struct PoolDomainEditView: View {
+    @Binding var poolDomain: String
+    @State private var text = CasPoolConfig.baseText
+    @State private var message: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Form {
+            Section("片池域名") {
+                TextField("https://caspool.339669.xyz", text: $text)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+            }
+            Section {
+                Button("保存") {
+                    if CasPoolConfig.saveBase(text) {
+                        poolDomain = CasPoolConfig.baseText
+                        message = "已保存，接口立即走新域名"
+                    } else {
+                        message = "域名格式不对，请检查后重试"
+                    }
+                }
+                Button("恢复默认") {
+                    CasPoolConfig.resetBase()
+                    text = CasPoolConfig.baseText
+                    poolDomain = text
+                    message = "已恢复默认域名"
+                }
+            } footer: {
+                Text(message ?? "默认 \(CasPoolConfig.defaultBase)，只填域名即可，https 可省略")
+            }
+        }
+        .navigationTitle("片池域名")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
 
 /// 片池账号管理：重新授权 / 退出（主页大卡点进来）。
 struct PoolAccountView: View {
