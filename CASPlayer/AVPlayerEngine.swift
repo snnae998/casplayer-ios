@@ -150,7 +150,7 @@ final class AVHLSServer {
         return playbackRelative
     }
 
-    func start() -> Bool {
+    func ensureListening() -> Bool {
         if listener != nil { return port > 0 }
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
@@ -201,7 +201,7 @@ final class AVHLSServer {
     func beginSession(source: URL, start: TimeInterval, audioStream: Int,
                       onActualStart: @escaping (TimeInterval) -> Void,
                       onError: @escaping (String) -> Void) -> URL? {
-        guard start(), port > 0 else { return nil }
+        guard ensureListening(), port > 0 else { return nil }
         cancelSession()
         let token = UUID().uuidString.prefix(8).lowercased()
         let dir = FileManager.default.temporaryDirectory
