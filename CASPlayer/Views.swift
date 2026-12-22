@@ -1442,13 +1442,13 @@ struct SeriesDetailView: View {
     private var pageTopColor: Color {
         colorScheme == .dark
             ? blended(tintColor, toward: .black, 0.62)
-            : blended(tintColor, toward: .white, 0.66)
+            : blended(tintColor, toward: .white, 0.88)
     }
 
     private func pageGradient(windowWidth: CGFloat, windowHeight: CGFloat) -> LinearGradient {
         let bottom = colorScheme == .dark
             ? blended(tintColor, toward: .black, 0.80)
-            : blended(tintColor, toward: .white, 0.84)
+            : blended(tintColor, toward: .white, 0.95)
         // 大图下沿以下一小段内页面底色与 scrim 收尾色严格同色（pageTopColor
         // 平段盖过大图容器底边），否则页面渐变在该高度已变浅、与 scrim
         // 底端色不一致，容器下沿露一条可见分界。平段之后再渐变到 bottom。
@@ -1528,7 +1528,7 @@ struct SeriesDetailView: View {
         let imageBottom = imageHeight / height
         // 多段平滑曲线（smoothstep 近似）淡出：单段线性+中途跳变会在
         // 衔接处留可见分界/色带，参考图是图下部渐渐融入底色无痕
-        let fadeStart = max(imageBottom - 0.44, 0)
+        let fadeStart = max(imageBottom - 0.20, 0) // (20) 真机《火场追凶》: 0.44 淡出段太长, 海报下半被粉色渐变洗掉; 只在底部两成淡出, 标题压渐变尾部
         // mask 与 scrim 用同一条 smoothstep 曲线且 alpha 严格互补
         // （scrim = 1 - mask），合成结果恒为 图*a + 底色*(1-a)；
         // 两条曲线不互补会在过渡带叠出色带。smoothstep 两端斜率为 0，
