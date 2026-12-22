@@ -294,6 +294,27 @@ final class AVHLSServer {
                 self.send(connection, status: "404 Not Found", type: "text/plain", body: Data())
                 return
             }
+            var data = data
+            if parts[1].hasSuffix(".m3u8") {
+                // 1.06(13) 真机日志铁证：EVENT playlist 无 ENDLIST 被 AVPlayer
+                // 当直播，起播点落在直播边缘前约 3 个分片（首拉 seg00001、
+                // 从不拉 seg00000），在非首分片上起解码被 CoreMedia 拒
+                // (-16041)。注入 EXT-X-START 钉死从 playlist 开头播。
+                var text = String(data: data, encoding: .utf8) ?? ""
+                if !text.contains("EXT-X-START") {
+                    text = text.replacingOccurrences(
+                        of: "#EXTM3U\n",
+                        with: "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n")
+                    data = Data(text.utf8)
+                }
+                PlaybackDiagnostics.log("HLS playlist 内容：\(text.replacingOccurrences(of: "\n", with: " | "))")
+            } else if parts[1].hasSuffix(".mp4") {
+                // 空 sdtp box 会让 AVFoundation HLS 路径整轨丢弃（已知坑），伺服前剥掉
+                data = Self.stripBoxes(data, drop: ["sdtp"])
+                PlaybackDiagnostics.log("HLS init 结构：\(Self.boxSummary(data))")
+            } else if parts[1].hasSuffix(".m4s") {
+                PlaybackDiagnostics.log("HLS 分片 \(parts[1]) 结构：\(Self.boxSummary(data))")
+            }
             PlaybackDiagnostics.log("HLS 服务 \(method) \(parts[1])\(rangeHeader.map { " Range:\($0)" } ?? "") -> \(data.count) 字节")
             if let rangeHeader, let (lo, hi) = Self.parseRange(rangeHeader, total: data.count) {
                 let slice = data.subdata(in: lo..<(hi + 1))
@@ -305,6 +326,79 @@ final class AVHLSServer {
                           headOnly: method == "HEAD")
             }
         }
+    }
+
+    /// 递归剥掉指定 box 并修正父级 size（只动容器 box，未知结构原样返回）。
+    static func stripBoxes(_ data: Data, drop: Set<String>) -> Data {
+        func walk(_ bytes: [UInt8], _ start: Int, _ end: Int) -> [UInt8]? {
+            var out: [UInt8] = []
+            var i = start
+            while i + 8 <= end {
+                let size = Int(bytes[i]) << 24 | Int(bytes[i+1]) << 16
+                    | Int(bytes[i+2]) << 8 | Int(bytes[i+3])
+                let type = String(bytes: bytes[i+4..<i+8], encoding: .ascii) ?? ""
+                guard size >= 8, i + size <= end else { return nil }
+                if drop.contains(type) {
+                    // 丢弃
+                } else if ["moov","trak","mdia","minf","stbl","mvex","edts"].contains(type) {
+                    guard let inner = walk(bytes, i + 8, i + size) else { return nil }
+                    let newSize = 8 + inner.count
+                    out += [UInt8(newSize >> 24 & 0xff), UInt8(newSize >> 16 & 0xff),
+                            UInt8(newSize >> 8 & 0xff), UInt8(newSize & 0xff)]
+                    out += bytes[i+4..<i+8]
+                    out += inner
+                } else {
+                    out += bytes[i..<i+size]
+                }
+                i += size
+            }
+            return i == end ? out : nil
+        }
+        let bytes = [UInt8](data)
+        guard let out = walk(bytes, 0, bytes.count) else { return data }
+        return Data(out)
+    }
+
+    /// init/分片 box 摘要进诊断日志：品牌、轨道编码、tfdt，下次失败有证据。
+    static func boxSummary(_ data: Data) -> String {
+        let bytes = [UInt8](data)
+        var parts: [String] = []
+        func walk(_ start: Int, _ end: Int, _ depth: Int) {
+            var i = start
+            while i + 8 <= end {
+                var size = Int(bytes[i]) << 24 | Int(bytes[i+1]) << 16
+                    | Int(bytes[i+2]) << 8 | Int(bytes[i+3])
+                let type = String(bytes: bytes[i+4..<i+8], encoding: .ascii) ?? "????"
+                var hdr = 8
+                if size == 1, i + 16 <= end {
+                    size = bytes[i+8..<i+16].reduce(0) { ($0 << 8) | Int($1) }
+                    hdr = 16
+                }
+                if size == 0 { size = end - i }
+                guard size >= hdr, i + size <= end else {
+                    parts.append("\(type)?截断"); return
+                }
+                if type == "ftyp" || type == "styp" {
+                    let brands = String(bytes: bytes[i+8..<min(i+size, i+32)],
+                                        encoding: .ascii) ?? ""
+                    parts.append("\(type)[\(brands.filter { $0.isLetter || $0.isNumber })]")
+                } else if type == "tfdt", size >= 20 {
+                    let v = bytes[i+12..<i+20].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+                    parts.append("tfdt=\(v)")
+                } else if type == "tfhd", size >= 16 {
+                    let track = bytes[i+12..<i+16].reduce(0) { ($0 << 8) | Int($1) }
+                    parts.append("轨\(track)")
+                } else if ["hvc1","hev1","avc1","mp4a","hvcC","avcC","esds","sdtp","elst"].contains(type) {
+                    parts.append("\(type)(\(size))")
+                }
+                if ["moov","trak","mdia","minf","stbl","mvex","moof","traf","edts"].contains(type) {
+                    walk(i + hdr, i + size, depth + 1)
+                }
+                i += size
+            }
+        }
+        walk(0, bytes.count, 0)
+        return parts.joined(separator: " ")
     }
 
     private static func parseRange(_ header: String, total: Int) -> (Int, Int)? {
@@ -451,6 +545,9 @@ final class RemuxSession {
                   let inStream = input.pointee.streams?[i],
                   let outStream = avformat_new_stream(output, nil) else { continue }
             avcodec_parameters_copy(outStream.pointee.codecpar, inStream.pointee.codecpar)
+            outStream.pointee.time_base = inStream.pointee.time_base
+            outStream.pointee.avg_frame_rate = inStream.pointee.avg_frame_rate
+            outStream.pointee.r_frame_rate = inStream.pointee.r_frame_rate
             let codecId = inStream.pointee.codecpar.pointee.codec_id
             if codecId == AV_CODEC_ID_HEVC {
                 // hvc1 标签 AVPlayer 才认 HEVC（hev1 会被拒或降级）
@@ -485,7 +582,7 @@ final class RemuxSession {
         }
 
         var muxOptions: OpaquePointer?
-        av_dict_set(&muxOptions, "hls_time", "3", 0)
+        av_dict_set(&muxOptions, "hls_time", "6", 0)
         av_dict_set(&muxOptions, "hls_list_size", "0", 0)
         av_dict_set(&muxOptions, "hls_segment_type", "fmp4", 0)
         av_dict_set(&muxOptions, "hls_fmp4_init_filename", "init.mp4", 0)
@@ -544,12 +641,15 @@ final class RemuxSession {
                 Thread.sleep(forTimeInterval: 0.5)
             }
             if isCancelled { break }
+            // 起点之前的包直接丢，不钳到 0：钳制会把一串音频压在 0 附近
+            // 再跳变，tfdt/时间轴畸形正是 CoreMedia 拒播的嫌疑之一。
+            if !isVideo, ptsSeconds < base - 0.05 { continue }
             let shift = Int64(base / scale)
             if packet.pointee.pts != Int64.min {
-                packet.pointee.pts = max(packet.pointee.pts - shift, 0)
+                packet.pointee.pts -= shift
             }
             if packet.pointee.dts != Int64.min {
-                packet.pointee.dts = max(packet.pointee.dts - shift, 0)
+                packet.pointee.dts -= shift
             }
             // dts 严格递增，防 muxer 拒包/分片时间轴回跳
             if packet.pointee.dts != Int64.min {
@@ -838,9 +938,15 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
                 }
             }
         }
+        if mode == .remux {
+            // EVENT playlist 当直播时 AVPlayer 会保直播边缘偏移，关掉；
+            // 配合 playlist 的 EXT-X-START 从首分片起播。
+            item.automaticallyPreservesTimeOffsetFromLive = false
+            item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        }
         player.replaceCurrentItem(with: item)
         installTimeObserver()
-        if time > 1 {
+        if time > 1 || mode == .remux {
             player.seek(to: CMTime(seconds: time, preferredTimescale: 600),
                         toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                 self?.beginPlayback()
