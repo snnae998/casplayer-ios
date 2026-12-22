@@ -190,7 +190,16 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         guard longPressActive else { return }
         longPressActive = false
         longPressWatchdog?.invalidate(); longPressWatchdog = nil
-        playerView.setRate(Float(rateBeforeLongPress))
+        let target = Float(rateBeforeLongPress)
+        playerView.setRate(target)
+        // KSPlayer 自带手势/控件层可能在松手后又把速率写回长按值，
+        // 延时复核两次（期间若用户再次长按则不干预）。
+        for delay in [0.25, 0.75] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, !self.longPressActive else { return }
+                self.playerView.setRate(target)
+            }
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -287,9 +296,11 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
 /// 把 KSPlayer 时间回调透传出来记播放进度（每 5 秒节流一次）。
 final class ProgressPlayerView: IOSVideoPlayerView {
     private weak var currentLayer: KSPlayerLayer?
-    /// 长按倍速切换：直接改底层播放器速率。
+    /// 长按倍速切换：直接改底层播放器速率。用 playerLayer 权威引用，
+    /// currentLayer 是状态回调里记的弱引用，层切换后可能指旧层/已释放，
+    /// 松手恢复写到旧层上等于没恢复（mpv 无此层故正常）。
     func setRate(_ rate: Float) {
-        currentLayer?.player.playbackRate = rate
+        (playerLayer ?? currentLayer)?.player.playbackRate = rate
     }
     var onProgress: ((TimeInterval, TimeInterval) -> Void)?
     var onEnded: (() -> Void)?
