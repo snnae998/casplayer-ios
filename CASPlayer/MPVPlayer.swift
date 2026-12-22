@@ -156,9 +156,13 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
 
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.45
+        longPress.allowableMovement = 1000
         longPress.cancelsTouchesInView = false
         longPress.delegate = self
         view.addGestureRecognizer(longPress)
+        longPressGesture = longPress
+        NotificationCenter.default.addObserver(self, selector: #selector(restoreLongPressRate),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
         tap.cancelsTouchesInView = false
@@ -180,12 +184,53 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
 
     @objc private func handleTap() { onTap?() }
 
+    // 长按倍速多路兜底恢复（同 KS 内核）：识别器终态可能被 SwiftUI 浮层
+    // 显隐切换吞掉，松手卡倍速；touchesEnded/看门狗/中断通知任一触发即恢复。
+    private weak var longPressGesture: UILongPressGestureRecognizer?
+    private var longPressActive = false
+    private var rateBeforeLongPress: Double = 1
+    private var longPressWatchdog: Timer?
+
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
-        case .began: setRate(PlaybackPrefs.longPressRate)
-        case .ended, .cancelled, .failed: setRate(control?.rate ?? PlaybackPrefs.defaultRate)
-        default: break
+        case .began:
+            guard !longPressActive else { return }
+            longPressActive = true
+            rateBeforeLongPress = control?.rate ?? PlaybackPrefs.defaultRate
+            setRate(PlaybackPrefs.longPressRate)
+            longPressWatchdog?.invalidate()
+            longPressWatchdog = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+                guard let self, self.longPressActive else { return }
+                let g = self.longPressGesture
+                if g == nil || g!.numberOfTouches == 0
+                    || g!.state == .ended || g!.state == .cancelled || g!.state == .failed {
+                    self.restoreLongPressRate()
+                }
+            }
+        case .ended, .cancelled, .failed:
+            restoreLongPressRate()
+        default:
+            break
         }
+    }
+
+    @objc private func restoreLongPressRate() {
+        guard longPressActive else { return }
+        longPressActive = false
+        longPressWatchdog?.invalidate(); longPressWatchdog = nil
+        setRate(rateBeforeLongPress)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        if longPressActive, event?.allTouches?.allSatisfy({ $0.phase == .ended || $0.phase == .cancelled }) ?? true {
+            restoreLongPressRate()
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        restoreLongPressRate()
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -408,6 +453,7 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        restoreLongPressRate()
         if isMovingFromParent || isBeingDismissed || parent == nil { destroyMpv() }
     }
 

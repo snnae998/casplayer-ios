@@ -129,12 +129,19 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         }
         playerView.onPlaying = { [weak self] playing in self?.control?.isPlaying = playing }
 
-        // 长按倍速（设置页）：按住切长按倍速，松开回默认倍速；与自身手势并行
+        // 长按倍速（设置页）：按住切长按倍速，松开恢复长按前倍速；与自身手势并行
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.45
+        // iPad 上手指易漂移：放宽移动容忍，滑动不取消长按（取消本会恢复倍速，
+        // 但用户意图是继续按住加速）；真松手由终态/触摸结束/看门狗兜底恢复。
+        longPress.allowableMovement = 1000
         longPress.cancelsTouchesInView = false
         longPress.delegate = self
         view.addGestureRecognizer(longPress)
+        longPressGesture = longPress
+        // 来电/切后台/系统中断：手势终态可能不来，主动恢复倍速。
+        NotificationCenter.default.addObserver(self, selector: #selector(restoreLongPressRate),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
 
         // 与 KSPlayer 自身点按切换控制栏并行监听，不拦截其手势/控件
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
@@ -147,15 +154,55 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
 
     @objc private func handleTap() { onTap?() }
 
+    // 长按倍速状态：只靠识别器终态回调恢复不可靠——iPad 高版本系统上
+    // SwiftUI 浮层显隐切换 allowsHitTesting 会改触摸路由，.ended 可能被吞，
+    // 松手后卡在长按倍速。故多路兜底：终态回调 + touchesEnded/Cancelled +
+    // 看门狗轮询识别器触点数 + willResignActive/页面消失，任一触发即恢复。
+    private weak var longPressGesture: UILongPressGestureRecognizer?
+    private var longPressActive = false
+    private var rateBeforeLongPress: Double = 1
+    private var longPressWatchdog: Timer?
+
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
         case .began:
+            guard !longPressActive else { return }
+            longPressActive = true
+            rateBeforeLongPress = control?.rate ?? PlaybackPrefs.defaultRate
             playerView.setRate(Float(PlaybackPrefs.longPressRate))
+            longPressWatchdog?.invalidate()
+            longPressWatchdog = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+                guard let self, self.longPressActive else { return }
+                let g = self.longPressGesture
+                if g == nil || g!.numberOfTouches == 0
+                    || g!.state == .ended || g!.state == .cancelled || g!.state == .failed {
+                    self.restoreLongPressRate()
+                }
+            }
         case .ended, .cancelled, .failed:
-            playerView.setRate(Float(control?.rate ?? PlaybackPrefs.defaultRate))
+            restoreLongPressRate()
         default:
             break
         }
+    }
+
+    @objc private func restoreLongPressRate() {
+        guard longPressActive else { return }
+        longPressActive = false
+        longPressWatchdog?.invalidate(); longPressWatchdog = nil
+        playerView.setRate(Float(rateBeforeLongPress))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        if longPressActive, event?.allTouches?.allSatisfy({ $0.phase == .ended || $0.phase == .cancelled }) ?? true {
+            restoreLongPressRate()
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        restoreLongPressRate()
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -229,6 +276,7 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        restoreLongPressRate()
         if isMovingFromParent || isBeingDismissed || parent == nil {
             playerView.resetPlayer()
         }
