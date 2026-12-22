@@ -304,6 +304,87 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
 }
 
 
+/// 双内核共用进度净化：只认真实推进的进度，伪造/跳变帧不进进度与结束判定。
+/// 背景（1.06(7) 没修住）：(7) 只在双内核各加「一帧跳 >20 秒直达集尾丢弃」，
+/// 但旧版已存进 UserDefaults 的集尾进度没清——续播从 33:52 起播立刻「真播完」
+/// 跳下一集，详情永远「继续 33:52」自循环。毒进度清理由 ProgressStore 负责；
+/// 这里再堵三条新污染路径：渐进爬升的伪造帧（每帧 +19 秒绕过 >20 阈值）、
+/// seek 跳变与伪造跳变不分（跳变须下一帧连续性确认才认）、续播 seek 落地前
+/// 的 0 帧把进度打回 0。
+struct PlaybackProgressSanitizer {
+    private(set) var lastCurrent: TimeInterval = 0
+    private(set) var lastTotal: TimeInterval = 0
+    private var pending: TimeInterval?
+    private var pendingCount = 0
+    private var startFloor: TimeInterval = 0
+    private var reachedFloor = true
+    private var lastAcceptedAt: TimeInterval = 0
+
+    /// 集尾样进度：距结尾 ≤15 秒或 ≥98%。真播完判定与毒进度清理共用此线。
+    static func isEndLike(current: TimeInterval, total: TimeInterval) -> Bool {
+        total > 0 && current > 0 && (current >= total - 15 || current >= total * 0.98)
+    }
+
+    var isGenuineEnd: Bool {
+        Self.isEndLike(current: lastCurrent, total: lastTotal)
+    }
+
+    mutating func reset(startTime: TimeInterval) {
+        lastCurrent = startTime
+        lastTotal = 0
+        pending = nil
+        pendingCount = 0
+        startFloor = startTime
+        reachedFloor = startTime <= 10
+        lastAcceptedAt = Date().timeIntervalSince1970
+    }
+
+    mutating func noteTotal(_ total: TimeInterval) {
+        if total > 0 { lastTotal = total }
+    }
+
+    /// 返回 true 才把这帧当真实进度（更新 UI/落盘/结束判定）。
+    mutating func accept(current: TimeInterval, total: TimeInterval) -> Bool {
+        if total > 0 { lastTotal = total }
+        // 续播 seek 落地前的 0/低帧不认，防进度被打回开头
+        if !reachedFloor {
+            if current < startFloor - 10 { return false }
+            reachedFloor = true
+        }
+        // 伪造集尾帧：KSPlayerLayer.finish(error: nil) 在 playedToTheEnd 前
+        // 无条件发 currentTime == duration；mpv 断流 EOF 时 time-pos 同样跳
+        // duration。播到 10 分钟报 33:52 即此帧，整帧丢弃保留真实进度。
+        if lastTotal > 0, current >= lastTotal - 1, current - lastCurrent > 20 {
+            pending = nil; pendingCount = 0
+            return false
+        }
+        let now = Date().timeIntervalSince1970
+        let delta = current - lastCurrent
+        let elapsed = max(0, now - lastAcceptedAt)
+        // 可疑跳变：单帧 >20 秒，或推进速度远超墙钟（渐进爬升伪造帧）。
+        // 合法 seek 也长这样，故不直接丢弃：须下一帧落在候选位置附近
+        // （连续性确认）才认；爬升伪造帧每帧都超出候选窗口，永远确认不了。
+        if delta > 20 || (delta > 3 && delta > elapsed * 5 + 3) {
+            if let p = pending, current >= p - 1, current <= p + 5 {
+                pendingCount += 1
+                if pendingCount >= 2 {
+                    lastCurrent = current
+                    lastAcceptedAt = now
+                    pending = nil; pendingCount = 0
+                    return true
+                }
+                return false
+            }
+            pending = current; pendingCount = 1
+            return false
+        }
+        pending = nil; pendingCount = 0
+        lastCurrent = current
+        lastAcceptedAt = now
+        return true
+    }
+}
+
 /// 把 KSPlayer 时间回调透传出来记播放进度（每 5 秒节流一次）。
 final class ProgressPlayerView: IOSVideoPlayerView {
     private weak var currentLayer: KSPlayerLayer?
@@ -321,25 +402,15 @@ final class ProgressPlayerView: IOSVideoPlayerView {
 
     // 1.02 式：KSPlayer 自带顶/底控件照常显示。
 
-    /// 最近一次时间回调（判真播完用）。
-    private var lastCurrent: TimeInterval = 0
-    private var lastTotal: TimeInterval = 0
+    /// 真实进度净化（判真播完/落盘都只认它认过的帧）。
+    private var sanitizer = PlaybackProgressSanitizer()
     /// 本集结束/错误只上报一次，防状态连发重复跳集/重连。
     private var terminalFired = false
 
     func beginNewPlayback(startTime: TimeInterval) {
-        lastCurrent = startTime
-        lastTotal = 0
+        sanitizer.reset(startTime: startTime)
         terminalFired = false
         lastReport = -10
-    }
-
-    /// 真播完判定：进度须贴近总时长。
-    /// 直链中途断流时 FFmpeg 读到 EOF 也会报 playedToTheEnd，
-    /// 此时进度离结尾还远（播几分钟就「结束」），不能当播完跳下一集。
-    static func isGenuineEnd(current: TimeInterval, total: TimeInterval) -> Bool {
-        guard total > 0, current > 0 else { return false }
-        return current >= total - 15 || current >= total * 0.98
     }
 
     override func player(layer: KSPlayerLayer, state: KSPlayerState) {
@@ -355,7 +426,7 @@ final class ProgressPlayerView: IOSVideoPlayerView {
         }
         if state == .playedToTheEnd, !terminalFired {
             terminalFired = true
-            if Self.isGenuineEnd(current: lastCurrent, total: lastTotal) {
+            if sanitizer.isGenuineEnd {
                 onEnded?()
             } else {
                 // 提前「结束」= 直链断流，按错误走上层重新还原取链续播本集
@@ -371,22 +442,11 @@ final class ProgressPlayerView: IOSVideoPlayerView {
     private var lastReport: TimeInterval = -10
 
     override func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
-        // KSPlayerLayer.finish(error: nil) 在报 playedToTheEnd 前会无条件
-        // 先发一次伪造的时间回调 currentTime == duration（源码实证
-        // KSPlayerLayer.swift finish）。直链中途断流读到 EOF 时也走这条路：
-        // 播到 10 分钟断流，回调却报 33:52 集尾——若照单全收，进度被存成
-        // 集尾（详情「继续 33:52」）、lastCurrent 被污染，真播完判定也跟着
-        // 误判通过自动跳下一集。真播完时定时器回调是逐步逼近集尾的，
-        // 不会一帧跳几十秒直达 duration；这种跳变即伪造回调，整帧丢弃，
-        // 保留断流前最后一个真实进度，随后 playedToTheEnd 按真实进度
-        // 判定为提前结束，走重连续播本集。
-        if totalTime > 0, currentTime >= totalTime - 1,
-           currentTime - lastCurrent > 20 {
-            return
-        }
+        // 伪造集尾帧/爬升帧/续播落地前低帧由净化器整帧丢弃（见
+        // PlaybackProgressSanitizer），不更新 UI、不落盘、不污染结束判定；
+        // 随后 playedToTheEnd 按最后一个真实进度判定，提前结束走重连。
+        guard sanitizer.accept(current: currentTime, total: totalTime) else { return }
         super.player(layer: layer, currentTime: currentTime, totalTime: totalTime)
-        lastCurrent = currentTime
-        if totalTime > 0 { lastTotal = totalTime }
         onTime?(currentTime, totalTime)
         if currentTime - lastReport >= 5 || (totalTime > 0 && totalTime - currentTime < 5) {
             lastReport = currentTime

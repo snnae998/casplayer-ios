@@ -886,7 +886,10 @@ struct SeriesDetailView: View {
                     PlayerView(url: playURL, title: playTitle, startTime: startTime,
                                control: playerControl,
                                onProgress: { current, total in
-                                   lastPlayTime = current
+                                   // 集尾样进度不进重连续播点（落盘侧 ProgressStore 同样拒存）
+                                   if !PlaybackProgressSanitizer.isEndLike(current: current, total: total) {
+                                       lastPlayTime = current
+                                   }
                                    if let playingId {
                                        ProgressStore.save(seriesKey: seriesKey, entryId: playingId,
                                                           current: current, total: total)
@@ -1003,6 +1006,14 @@ struct SeriesDetailView: View {
 
     /// 退出播放器先锁回竖屏再关闭，详情页不跟随横屏、立刻回竖。
     private func closePlayer() {
+        // 中途退出把实际进度落盘（不等 5 秒节流回调），详情「继续」
+        // 显示退出那一刻的位置；集尾样进度 ProgressStore 拒存，
+        // 真播完已 clear 的不会被这里写回。
+        if let playingId {
+            ProgressStore.save(seriesKey: seriesKey, entryId: playingId,
+                               current: playerControl.current, total: playerControl.total)
+            progressTick += 1
+        }
         Orientation.portrait()
         showPlayer = false
     }
@@ -2227,9 +2238,14 @@ struct SeriesDetailView: View {
         // 走重连续播本集，绝不跳下一集（KS/mpv 双内核统一兜底）。
         let current = playerControl.current
         let total = playerControl.total
-        guard total > 0, current >= total - 15 || current >= total * 0.98 else {
+        guard PlaybackProgressSanitizer.isEndLike(current: current, total: total) else {
             reconnectAfterLinkError()
             return
+        }
+        // 真播完清本集进度再连播/关闭，详情不留集尾「继续」时间
+        if let playingId {
+            ProgressStore.clear(seriesKey: seriesKey, entryId: playingId)
+            progressTick += 1
         }
         // 切集不删上一集还原文件，按保留时长复用不重复扣额度
         let enabled = UserDefaults.standard.object(forKey: "auto_next") as? Bool ?? true
@@ -2562,15 +2578,33 @@ enum ProgressStore {
     private static func key(_ seriesKey: String) -> String { "progress_\(seriesKey)" }
 
     static func save(seriesKey: String, entryId: Int, current: TimeInterval, total: TimeInterval) {
-        guard current > 0 else { return }
+        // 集尾样进度绝不落盘：伪造集尾帧一旦存下，续播从集尾起播立刻
+        // 「真播完」跳集、详情永远「继续 33:52」自循环（1.06(7) 没清
+        // 旧毒进度就是这样没修住）。真播完走 clear，不靠存集尾标记。
+        guard current > 0,
+              !PlaybackProgressSanitizer.isEndLike(current: current, total: total) else { return }
         var dict = UserDefaults.standard.dictionary(forKey: key(seriesKey)) as? [String: [Double]] ?? [:]
         dict[String(entryId)] = [current, total, Date().timeIntervalSince1970]
+        UserDefaults.standard.set(dict, forKey: key(seriesKey))
+    }
+
+    /// 真播完清掉本集进度：详情回「播放」、重播从头，不留集尾继续时间。
+    static func clear(seriesKey: String, entryId: Int) {
+        var dict = UserDefaults.standard.dictionary(forKey: key(seriesKey)) as? [String: [Double]] ?? [:]
+        guard dict.removeValue(forKey: String(entryId)) != nil else { return }
         UserDefaults.standard.set(dict, forKey: key(seriesKey))
     }
 
     static func record(seriesKey: String, entryId: Int) -> Record? {
         let dict = UserDefaults.standard.dictionary(forKey: key(seriesKey)) as? [String: [Double]] ?? [:]
         guard let v = dict[String(entryId)], v.count >= 3 else { return nil }
+        // 旧版存下的集尾毒进度读时即清：当没进度（详情显「播放」、从头播），
+        // 不再拿 33:52 当续播点。用户真看到片尾 15 秒内退出同理从头，
+        // 与真播完清进度一致。
+        if PlaybackProgressSanitizer.isEndLike(current: v[0], total: v[1]) {
+            clear(seriesKey: seriesKey, entryId: entryId)
+            return nil
+        }
         return Record(entryId: entryId, current: v[0], total: v[1],
                       updatedAt: Date(timeIntervalSince1970: v[2]))
     }
@@ -2601,7 +2635,8 @@ enum ProgressStore {
     static func latest(seriesKey: String) -> Record? {
         let dict = UserDefaults.standard.dictionary(forKey: key(seriesKey)) as? [String: [Double]] ?? [:]
         return dict.compactMap { k, v -> Record? in
-            guard let id = Int(k), v.count >= 3 else { return nil }
+            guard let id = Int(k), v.count >= 3,
+                  !PlaybackProgressSanitizer.isEndLike(current: v[0], total: v[1]) else { return nil }
             return Record(entryId: id, current: v[0], total: v[1],
                           updatedAt: Date(timeIntervalSince1970: v[2]))
         }.max { $0.updatedAt < $1.updatedAt }
