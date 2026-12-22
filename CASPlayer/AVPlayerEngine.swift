@@ -29,6 +29,10 @@ struct AVProbeResult {
         let streamIndex: Int
         let codecId: AVCodecID
         let name: String
+        var profile: Int32 = 0
+        var level: Int32 = 0
+        var width: Int32 = 0
+        var height: Int32 = 0
     }
     var duration: TimeInterval = 0
     var video: TrackInfo?
@@ -109,9 +113,13 @@ enum AVProbe {
             let name = [title, lang, codecName(par.codec_id)]
                 .compactMap { $0 }.filter { !$0.isEmpty }
                 .joined(separator: " · ")
-            let info = AVProbeResult.TrackInfo(
+            var info = AVProbeResult.TrackInfo(
                 streamIndex: i, codecId: par.codec_id,
                 name: name.isEmpty ? codecName(par.codec_id) : name)
+            info.profile = par.profile
+            info.level = par.level
+            info.width = par.width
+            info.height = par.height
             switch par.codec_type {
             case AVMEDIA_TYPE_VIDEO:
                 if result.video == nil, par.codec_id != AV_CODEC_ID_MJPEG {
@@ -354,7 +362,7 @@ final class AVHLSServer {
                 // edts/elst 编辑列表 CMAF 不允许（muxer 已设 use_editlist=0，
                 // 这里再兜底剥）；DV 配置 dvcC/dvvC 与 dby1 品牌在 hvc1
                 // 样本条目下会让 AVPlayer 拒轨，剥掉按普通 HEVC 播。
-                data = Self.stripBoxes(data, drop: ["sdtp", "edts", "dvcC", "dvvC"])
+                data = Self.stripBoxes(data, drop: ["sdtp", "edts", "dvcC", "dvvC", "udta"])
                 data = Self.sanitizeBrands(data)
                 PlaybackDiagnostics.log("HLS init 结构：\(Self.boxSummary(data))")
             } else if parts[1].hasSuffix(".m4s") {
@@ -483,7 +491,34 @@ final class AVHLSServer {
                     parts.append("tfdt=\(v)")
                 case "tfhd" where size >= 16:
                     let flags = bytes[i+9..<i+12].reduce(0) { ($0 << 8) | Int($1) }
-                    parts.append("轨\(u32(i+12)) tfhd=0x\(String(flags, radix: 16))")
+                    // 字段全记：base-data-offset 值是 (16) -16041 主嫌疑，
+                    // 下次日志直接看它与 default-base-is-moof 是否齐。
+                    var fields = ""
+                    var p = i + 16
+                    if flags & 0x000001 != 0, p + 8 <= i + size {
+                        fields += " baseOff=\(bytes[p..<p+8].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) })"
+                        p += 8
+                    }
+                    if flags & 0x000002 != 0, p + 4 <= i + size {
+                        fields += " descIdx=\(u32(p))"; p += 4
+                    }
+                    if flags & 0x000008 != 0, p + 4 <= i + size {
+                        fields += " defDur=\(u32(p))"; p += 4
+                    }
+                    if flags & 0x000010 != 0, p + 4 <= i + size {
+                        fields += " defSize=\(u32(p))"; p += 4
+                    }
+                    if flags & 0x000020 != 0, p + 4 <= i + size {
+                        fields += " defFlags=0x\(String(u32(p), radix: 16))"
+                    }
+                    parts.append("轨\(u32(i+12)) tfhd=0x\(String(flags, radix: 16))\(fields)")
+                case "sidx":
+                    parts.append("sidx(\(size))")
+                case "hvcC" where size >= 31:
+                    // hvcC 头：profile/tier/level/compat/constraint +
+                    // lengthSizeMinusOne，判 iOS 硬解支持与 NAL 长度前缀。
+                    let head = bytes[i+8..<i+31].map { String(format: "%02x", $0) }.joined()
+                    parts.append("hvcC(\(size)) 头=\(head)")
                 case "trun" where size >= 16:
                     let ver = bytes[i+8]
                     let flags = bytes[i+9..<i+12].reduce(0) { ($0 << 8) | Int($1) }
@@ -715,8 +750,21 @@ final class RemuxSession {
         // elst（真机日志两轨 elst(40)），AVPlayer HLS 路径可能整轨拒。
         // negative_cts_offsets 让首样本 pts 归零、cts 可为负（trun v1），
         // use_editlist=0 不写 edts，A/V 同步靠 tfdt/cts 保住。
+        //
+        // 1.06(16) 真机日志铁证：init 已干净（无 elst、hvc1/hvcC 正常）、
+        // 连接保留后分片完整送达，仍 item 状态=2 立即 -16041。分片
+        // tfhd=0x39 = base-data-offset-present + 默认时长/大小/标志，
+        // 没有 default-base-is-moof（0x20000）。base-data-offset 是
+        // muxer 按整条输出流算的绝对偏移，分片被单独伺服时 AVPlayer
+        // 按错误偏移找样本数据，解析残缺 mdat 即拒。本地 ffmpeg 9.1
+        // 同参数产物 tfhd=0x20038（含 default-base-is-moof），差异在
+        // FFmpegKit 内置版本 hls muxer 默认 segment options 被我们的
+        // hls_segment_options 整体覆盖、丢了 dash/cmaf 标志。故显式
+        // 加 cmaf+default_base_moof 钉死位置无关分片；skip_sidx 去掉
+        // CMAF/HLS 不需要的 sidx；video_track_timescale=90000 把视频
+        // mdhd timescale 从 muxer 自选的 16000 改成广播标准 90000。
         av_dict_set(&muxOptions, "hls_segment_options",
-                    "movflags=+negative_cts_offsets:use_editlist=0", 0)
+                    "movflags=+cmaf+negative_cts_offsets+default_base_moof+skip_sidx:use_editlist=0:video_track_timescale=90000", 0)
         av_dict_set(&muxOptions, "start_number", "0", 0)
         let headerRet = avformat_write_header(output, &muxOptions)
         av_dict_free(&muxOptions)
@@ -992,7 +1040,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
                 }
                 self.probe = result
                 self.knownDuration = result.duration
-                PlaybackDiagnostics.log("AV 探测 容器=\(result.formatName) 时长=\(Int(result.duration))s 视频=\(AVProbe.codecName(video.codecId)) 音频=[\(result.audios.map { AVProbe.codecName($0.codecId) }.joined(separator: ","))]")
+                PlaybackDiagnostics.log("AV 探测 容器=\(result.formatName) 时长=\(Int(result.duration))s 视频=\(AVProbe.codecName(video.codecId)) profile=\(video.profile) level=\(video.level) \(video.width)x\(video.height) 音频=[\(result.audios.map { AVProbe.codecName($0.codecId) }.joined(separator: ","))]")
                 guard AVProbe.videoSupported(video.codecId) else {
                     self.fallback("系统 AV 不支持 \(AVProbe.codecName(video.codecId)) 编码，已自动切换 KSPlayer")
                     return
@@ -1097,12 +1145,15 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         }
         player.replaceCurrentItem(with: item)
         installTimeObserver()
-        if time > 1 || mode == .remux {
+        if time > 1 {
             player.seek(to: CMTime(seconds: time, preferredTimescale: 600),
                         toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                 self?.beginPlayback()
             }
         } else {
+            // remux 模式 playlist 已有 EXT-X-START 钉首分片，不再对
+            // EVENT playlist 做零容差 seek-to-zero（多余且可能触发
+            // 直播边缘重定位），直接起播。
             beginPlayback()
         }
         // 起播超时兜底：直链失败先试拆封装，拆封装失败回退 KS，不黑屏卡死
