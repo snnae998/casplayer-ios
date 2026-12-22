@@ -2,7 +2,9 @@ import pathlib, re
 root = pathlib.Path("KSPlayer/Sources/KSPlayer")
 def edit(rel, pairs):
     p = root / rel; s = p.read_text()
-    for a, b in pairs: s = s.replace(a, b)
+    for a, b in pairs:
+        if a not in s: raise SystemExit(f"patch target not found in {rel}: {a[:80]!r}")
+        s = s.replace(a, b)
     p.write_text(s)
 # FFmpeg 9: AVCodecContext.properties 已移除，关掉闭路字幕探测
 edit("MEPlayer/FFmpegDecode.swift", [
@@ -31,3 +33,95 @@ edit("AVPlayer/KSPlayerLayer.swift", [
     }"""),
 ])
 print("patched")
+
+# PiP +-10s 无反应（1.06(9) 真机）：两条 PiP 路径各有缺陷。
+# 1) KSMEPlayer(FFmpeg/sample-buffer PiP)：skipByInterval 是 async 版，
+#    原版调 seek 后立刻返回、不等 seek 完成，系统在 completion 时刻看到
+#    timebase 没动就判定没跳（Apple 要求 completion 时 timebase 已反映
+#    新位置）；且 seek 成功后只 SetTime 不 SetRate/invalidatePlaybackState，
+#    PiP 进度条/按钮状态不刷新。改：等 seek completion、钳制目标、
+#    同步 timebase 时间+速率、invalidatePlaybackState。
+edit("MEPlayer/KSMEPlayer.swift", [
+    ("""    public func pictureInPictureController(_: AVPictureInPictureController, setPlaying playing: Bool) {
+        playing ? play() : pause()
+    }""",
+     """    public func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
+        playing ? play() : pause()
+        controller.invalidatePlaybackState()
+    }"""),
+    ("""    public func pictureInPictureController(_: AVPictureInPictureController, skipByInterval skipInterval: CMTime) async {
+        seek(time: currentPlaybackTime + skipInterval.seconds) { _ in }
+    }""",
+     """    public func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval skipInterval: CMTime) async {
+        let upper = duration > 0 ? duration : currentPlaybackTime + skipInterval.seconds
+        let target = min(max(currentPlaybackTime + skipInterval.seconds, 0), upper)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            // seek completion 可能被后续 seek 覆盖丢失：5 秒超时兜底，
+            // 防 PiP UI 永久卡 seeking；resume 只许一次。
+            let lock = NSLock()
+            var resumed = false
+            let resumeOnce = {
+                lock.lock(); let first = !resumed; resumed = true; lock.unlock()
+                if first { continuation.resume() }
+            }
+            seek(time: target) { _ in resumeOnce() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { resumeOnce() }
+        }
+        if let controlTimebase = videoOutput?.displayLayer.controlTimebase {
+            CMTimebaseSetTime(controlTimebase, time: CMTime(seconds: target, preferredTimescale: 600))
+            CMTimebaseSetRate(controlTimebase, rate: isPlaying ? Double(playbackRate) : 0)
+        }
+        controller.invalidatePlaybackState()
+    }"""),
+    # seek 成功后同步 timebase 速率（原版只 SetTime，暂停/倍速状态下
+    # PiP 进度条速率与实际不一致）
+    ("""                    if let controlTimebase = self.videoOutput?.displayLayer.controlTimebase {
+                        CMTimebaseSetTime(controlTimebase, time: CMTimeMake(value: Int64(self.currentPlaybackTime), timescale: 1))
+                    }""",
+     """                    if let controlTimebase = self.videoOutput?.displayLayer.controlTimebase {
+                        CMTimebaseSetTime(controlTimebase, time: CMTime(seconds: self.currentPlaybackTime, preferredTimescale: 600))
+                        CMTimebaseSetRate(controlTimebase, rate: self.isPlaying ? Double(self.playbackRate) : 0)
+                        self.pipController?.invalidatePlaybackState()
+                    }"""),
+])
+# 2) MEPlayerItem.seek 在非 reading/paused/finished/seeking 状态静默丢弃
+#    且永不调 completion：PiP skip 的 async 等待会永久挂起、系统 UI 卡在
+#    seeking。改：明确 completion(false)。
+edit("MEPlayer/MEPlayerItem.swift", [
+    ("""        } else if state == .seeking {
+            seekTime = time
+            seekingCompletionHandler = completion
+        }""",
+     """        } else if state == .seeking {
+            seekTime = time
+            seekingCompletionHandler = completion
+        } else {
+            completion(false)
+        }"""),
+])
+# 3) KSAVPlayer(AVPlayerLayer PiP)：enterBackground 把 playerLayer.player
+#    置 nil。自动 PiP 在切后台时启动，didEnterBackground 可能先于
+#    isPictureInPictureActive 变 true，layer 的 PiP 守卫挡不住，PiP 小窗
+#    绑的 layer 没了 player——画面定住、+-10s/暂停全无反应。我们已声明
+#    audio 后台模式，后台保留 player 即可（音频继续、PiP 控件可用）。
+edit("AVPlayer/KSAVPlayer.swift", [
+    ("""    public func enterBackground() {
+        playerView.playerLayer.player = nil
+    }""",
+     """    public func enterBackground() {
+        // 不摘 player：自动 PiP 与 didEnterBackground 有竞态，摘掉后
+        // PiP layer 无 player，画面定住且系统控件 seek/暂停无反应。
+    }"""),
+])
+# 4) 系统远程命令：skip 间隔与 PiP 的 +-10s 对齐并显式启用
+#    skip/changePosition/play/pause（锁屏/控制中心同路）。
+edit("AVPlayer/KSPlayerLayer.swift", [
+    ("remoteCommand.skipForwardCommand.preferredIntervals = [15]",
+     "remoteCommand.skipForwardCommand.isEnabled = true\n        remoteCommand.skipForwardCommand.preferredIntervals = [10]"),
+    ("remoteCommand.skipBackwardCommand.preferredIntervals = [15]",
+     "remoteCommand.skipBackwardCommand.isEnabled = true\n        remoteCommand.skipBackwardCommand.preferredIntervals = [10]"),
+    ("remoteCommand.changePlaybackPositionCommand.addTarget",
+     "remoteCommand.changePlaybackPositionCommand.isEnabled = true\n        remoteCommand.changePlaybackPositionCommand.addTarget"),
+    ("remoteCommand.playCommand.addTarget",
+     "remoteCommand.playCommand.isEnabled = true\n        remoteCommand.pauseCommand.isEnabled = true\n        remoteCommand.togglePlayPauseCommand.isEnabled = true\n        remoteCommand.playCommand.addTarget"),
+])
