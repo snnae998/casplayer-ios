@@ -144,3 +144,65 @@ edit("AVPlayer/KSPlayerLayer.swift", [
         MPRemoteCommandCenter.shared().enableLanguageOptionCommand.removeTarget(nil)
 """, ""),
 ])
+
+# PiP 黑屏+控件全死根治（1.06(10) 真机：断流自动复播只有声音、
+# 小窗全黑、快进/后退/暂停全无反应）。应用层已钉死
+# firstPlayerType=KSMEPlayer、secondPlayerType=nil，重连不再整台
+# 换 player 实例；这里再堵 displayLayer 被换掉的两条路：
+# 1) 格式变化时原版把 displayView 整个 remove 换新 view/layer，
+#    PiP contentSource 绑的旧 layer 脱挂 -> 小窗黑、控件发给旧层。
+#    改：同一 layer flush 后继续用，contentSource 全程稳定
+#    （AVSampleBufferDisplayLayer flush 后可接受新格式 sample）。
+edit("MEPlayer/MetalPlayView.swift", [
+    ("""            if formatDescription != nil {
+                displayView.removeFromSuperview()
+                displayView = AVSampleBufferDisplayView()
+                displayView.frame = frame
+                addSubview(displayView)
+            }""",
+     """            if formatDescription != nil {
+                displayView.displayLayer.flushAndRemoveImage()
+            }"""),
+])
+# 2) displayLayer 真变化时（videoOutput 重建）原版新建 PiP controller
+#    顶掉旧的：PiP 正在显示时旧 controller 被弃，小窗与控件一起死。
+#    改：PiP 活跃时更新现有 controller 的 contentSource（iOS 15+
+#    官方 API），不活跃才新建。
+edit("MEPlayer/KSMEPlayer.swift", [
+    ("""    public func change(displayLayer: AVSampleBufferDisplayLayer) {
+        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
+            let contentSource = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: displayLayer, playbackDelegate: self)
+            _pipController = KSPictureInPictureController(contentSource: contentSource)
+            // 更改contentSource会直接crash
+//            pipController?.contentSource = contentSource
+        }
+    }""",
+     """    public func change(displayLayer: AVSampleBufferDisplayLayer) {
+        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
+            let contentSource = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: displayLayer, playbackDelegate: self)
+            if let existing = pipController, existing.isPictureInPictureActive {
+                existing.contentSource = contentSource
+                existing.invalidatePlaybackState()
+            } else {
+                _pipController = KSPictureInPictureController(contentSource: contentSource)
+            }
+        }
+    }"""),
+    # 3) replace（断流重连/切集）后同步 PiP 状态与 timebase 速率：
+    #    shutdown 把 playbackState 置 stopped，PiP 按钮/进度若不
+    #    invalidate 会停在旧状态；ready 后再刷一次。
+    ("""        audioOutput.flush()
+        audioOutput.renderSource = playerItem
+        videoOutput?.renderSource = playerItem
+        videoOutput?.options = options
+    }""",
+     """        audioOutput.flush()
+        audioOutput.renderSource = playerItem
+        videoOutput?.renderSource = playerItem
+        videoOutput?.options = options
+        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
+            pipController?.invalidatePlaybackState()
+        }
+    }"""),
+])
+print("patched pip layer stability")
