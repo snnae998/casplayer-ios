@@ -136,7 +136,11 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
     private let metalLayer = MPVMetalLayer()
     private var mpv: OpaquePointer?
     private var api: MPVLib? { MPVLib.shared }
-    private let queue = DispatchQueue(label: "casplayer.mpv", qos: .userInitiated)
+    private let queue: DispatchQueue = {
+        let q = DispatchQueue(label: "casplayer.mpv", qos: .userInitiated)
+        q.setSpecific(key: MPVPlayerViewController.queueKey, value: true)
+        return q
+    }()
     private var lastReport: TimeInterval = -10
     private var pendingStart: TimeInterval = 0
     private var destroyed = false
@@ -346,11 +350,15 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                     let property = UnsafePointer<MPVEventProperty>(OpaquePointer(data)).pointee
                     let name = String(cString: property.name)
                     guard let value = property.data else { continue }
+                    // 事件数据只在下一次 waitEvent 前有效：必须当场把值拷出来，
+                    // 不能把指针带到主线程异步再读（悬空指针，退出/切集时闪退）。
+                    let doubleValue = UnsafePointer<Double>(OpaquePointer(value)).pointee
+                    let flagValue = UnsafePointer<Int64>(OpaquePointer(value)).pointee
                     DispatchQueue.main.async { [weak self] in
-                        guard let self, let control = self.control else { return }
+                        guard let self, !self.destroyed, let control = self.control else { return }
                         switch name {
                         case "time-pos":
-                            let current = UnsafePointer<Double>(OpaquePointer(value)).pointee
+                            let current = doubleValue
                             control.current = current
                             if current - self.lastReport >= 5
                                 || (control.total > 0 && control.total - current < 5) {
@@ -358,11 +366,10 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                                 self.onProgress?(current, control.total)
                             }
                         case "duration":
-                            let total = UnsafePointer<Double>(OpaquePointer(value)).pointee
+                            let total = doubleValue
                             if total > 0 { control.total = total }
                         case "pause":
-                            let paused = UnsafePointer<Int64>(OpaquePointer(value)).pointee > 0
-                            control.isPlaying = !paused
+                            control.isPlaying = !(flagValue > 0)
                         default: break
                         }
                     }
@@ -381,7 +388,7 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                         reason = UnsafePointer<MPVEventEndFile>(OpaquePointer(data)).pointee.reason
                     }
                     DispatchQueue.main.async { [weak self] in
-                        guard let self else { return }
+                        guard let self, !self.destroyed else { return }
                         if reason == MPVConst.endReasonEOF {
                             self.control?.isPlaying = false
                             self.onEnded?()
@@ -401,19 +408,44 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if isMovingFromParent || parent == nil { destroyMpv() }
+        if isMovingFromParent || isBeingDismissed || parent == nil { destroyMpv() }
     }
 
     private func destroyMpv() {
-        guard !destroyed, let mpv else { return }
+        guard !destroyed, let mpv, let api else { return }
         destroyed = true
-        api?.setWakeupCallback(mpv, nil, nil)
+        // 先摘唤醒回调（回调持 passUnretained self，摘晚了会在 VC 释放后被叫到），
+        // 再停播，最后同步等 terminate 完成才放 Metal 层：
+        // 旧写法 terminate 丢后台队列异步跑，VC/layer 先释放，
+        // MoltenVK 还在往已释放的 CAMetalLayer 呈现 -> 点 X 闪退。
+        api.setWakeupCallback(mpv, nil, nil)
+        pausePlayback()
         command("stop", args: [])
         self.mpv = nil
-        if let api { queue.async { api.terminateDestroy(mpv) } }
+        let layer = metalLayer
+        // 串行队列上排队执行：已入队的 readEvents 先跑完（destroyed 已置位会直接退），
+        // terminate 期间强保活 layer 与 self，销毁完才摘层。
+        let work = {
+            api.terminateDestroy(mpv)
+            DispatchQueue.main.async { layer.removeFromSuperlayer() }
+            _ = layer
+            _ = self
+        }
+        if DispatchQueue.getSpecific(key: Self.queueKey) != nil {
+            // 已在 mpv 队列上（deinit 兜底路径），不能 sync 自等
+            queue.async(execute: work)
+        } else {
+            queue.sync(execute: work)
+        }
     }
 
-    deinit { NotificationCenter.default.removeObserver(self) }
+    private static let queueKey = DispatchSpecificKey<Bool>()
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        // viewWillDisappear 没走到的兜底：不销毁的话唤醒回调悬空必崩
+        destroyMpv()
+    }
 }
 
 /// MoltenVK drawableSize 1x1 闪烁规避 + EDR 主线程激活（MPVKit demo 同款）。
