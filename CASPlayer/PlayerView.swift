@@ -678,18 +678,23 @@ final class ProgressPlayerView: IOSVideoPlayerView {
         case .initialized, .preparing:
             break
         }
+        if state == .playedToTheEnd || state == .error || state == .buffering {
+            PlaybackDiagnostics.log("KS 状态=\(state) 真进度=\(Int(sanitizer.lastCurrent))s 真播完=\(sanitizer.isGenuineEnd)")
+        }
         if state == .playedToTheEnd, !terminalFired {
             terminalFired = true
             if sanitizer.isGenuineEnd {
                 onEnded?()
             } else {
                 // 提前「结束」= 直链断流，按错误走上层重新还原取链续播本集
+                PlaybackDiagnostics.log("KS 提前结束判断流，触发重连")
                 onError?()
             }
         }
         // 直链若失效（seek 重连/CDN 拒 Range）会进 error，上层自动重新还原取链
         if state == .error, !terminalFired {
             terminalFired = true
+            PlaybackDiagnostics.log("KS error 状态，触发重连")
             onError?()
         }
     }
