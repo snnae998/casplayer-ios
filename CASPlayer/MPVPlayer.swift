@@ -405,7 +405,9 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                             if self.sanitizer.isGenuineEnd {
                                 self.onEnded?()
                             } else {
-                                self.onError?()
+                                PlaybackDiagnostics.log("mpv 提前结束判断流，触发重连")
+                                PlaybackDiagnostics.log("mpv error 结束，触发重连")
+                            self.onError?()
                             }
                         } else if reason == MPVConst.endReasonError {
                             self.control?.isPlaying = false
