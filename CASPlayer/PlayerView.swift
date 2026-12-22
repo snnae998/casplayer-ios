@@ -371,6 +371,19 @@ final class ProgressPlayerView: IOSVideoPlayerView {
     private var lastReport: TimeInterval = -10
 
     override func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
+        // KSPlayerLayer.finish(error: nil) 在报 playedToTheEnd 前会无条件
+        // 先发一次伪造的时间回调 currentTime == duration（源码实证
+        // KSPlayerLayer.swift finish）。直链中途断流读到 EOF 时也走这条路：
+        // 播到 10 分钟断流，回调却报 33:52 集尾——若照单全收，进度被存成
+        // 集尾（详情「继续 33:52」）、lastCurrent 被污染，真播完判定也跟着
+        // 误判通过自动跳下一集。真播完时定时器回调是逐步逼近集尾的，
+        // 不会一帧跳几十秒直达 duration；这种跳变即伪造回调，整帧丢弃，
+        // 保留断流前最后一个真实进度，随后 playedToTheEnd 按真实进度
+        // 判定为提前结束，走重连续播本集。
+        if totalTime > 0, currentTime >= totalTime - 1,
+           currentTime - lastCurrent > 20 {
+            return
+        }
         super.player(layer: layer, currentTime: currentTime, totalTime: totalTime)
         lastCurrent = currentTime
         if totalTime > 0 { lastTotal = totalTime }
