@@ -3164,11 +3164,11 @@ struct SettingsView: View {
 // MARK: 设置二级页
 
 /// 关于页（二级页）：只显版本；播放诊断日志是隐藏入口，
-/// 连点版本号三下打开，设置一级与关于页都不显示入口
-/// （用户 2026-12-22 定，正式版保留日志）。
+/// 连点版本号三下后版本下面多出一行「诊断日志」入口，
+/// 平时不显示（用户 2026-12-22 定，正式版保留日志）。
 struct AboutView: View {
     @State private var versionTaps = 0
-    @State private var showDiagnostics = false
+    @State private var diagnosticsRevealed = false
 
     var body: some View {
         Form {
@@ -3183,13 +3183,19 @@ struct AboutView: View {
                     versionTaps += 1
                     if versionTaps >= 3 {
                         versionTaps = 0
-                        showDiagnostics = true
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            diagnosticsRevealed = true
+                        }
+                    }
+                }
+                if diagnosticsRevealed {
+                    NavigationLink {
+                        DiagnosticsView()
+                    } label: {
+                        Label("诊断日志", systemImage: "doc.text.magnifyingglass")
                     }
                 }
             }
-            NavigationLink(destination: DiagnosticsView(),
-                           isActive: $showDiagnostics) { EmptyView() }
-                .hidden()
         }
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
