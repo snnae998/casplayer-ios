@@ -289,12 +289,11 @@ final class AVHLSServer {
                 }
                 Thread.sleep(forTimeInterval: 0.1)
             }
-            guard let data else {
+            guard var data else {
                 PlaybackDiagnostics.log("HLS 服务等文件超时 404 \(method) \(parts[1])")
                 self.send(connection, status: "404 Not Found", type: "text/plain", body: Data())
                 return
             }
-            var data = data
             if parts[1].hasSuffix(".m3u8") {
                 // 1.06(13) 真机日志铁证：EVENT playlist 无 ENDLIST 被 AVPlayer
                 // 当直播，起播点落在直播边缘前约 3 个分片（首拉 seg00001、
