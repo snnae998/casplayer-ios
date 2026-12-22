@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import KSPlayer
+import MediaPlayer
 
 /// 自定义控件层（照 SenPlayer 播放界面）与 KSPlayer 之间的桥：
 /// SwiftUI 控件读状态、发命令，KSPlayer 自带工具栏/导航栏全部隐藏。
@@ -47,7 +48,11 @@ final class PlayerControl: ObservableObject {
         if isPlaying { vc?.pausePlayback() } else { vc?.resumePlayback() }
         isPlaying.toggle()
     }
-    func seek(to time: TimeInterval) { vc?.seekPlayback(to: time) }
+    func seek(to time: TimeInterval) {
+        vc?.seekPlayback(to: time)
+        current = time
+        updateNowPlaying(force: true)
+    }
     func setRate(_ value: Double) {
         rate = value
         vc?.setPlaybackRate(Float(value))
@@ -56,6 +61,168 @@ final class PlayerControl: ObservableObject {
     func selectAudio(_ index: Int) { vc?.selectAudioTrack(index) }
     func subtitles() -> [(name: String, selected: Bool)] { vc?.subtitleList() ?? [] }
     func selectSubtitle(_ index: Int?) { vc?.selectSubtitle(index) }
+
+    // MARK: - 系统集成（双内核统一：远程命令/Now Playing/中断/耳机拔出）
+    // KS 自带远程命令已关（options.registerRemoteControll=false），mpv 本来
+    // 没有；统一在应用层注册，锁屏/控制中心/耳机按键/PiP 外系统控件
+    // 双内核行为一致，上下集走应用层选集逻辑（KS 自带 next 只认 urls 列表）。
+    var onNext: (() -> Bool)?
+    var onPrevious: (() -> Bool)?
+    var onStop: (() -> Void)?
+    private var nowTitle = ""
+    private var nowArtwork: UIImage?
+    private var integrationActive = false
+    private var wasPlayingBeforeInterruption = false
+    private var lastNowUpdate: TimeInterval = 0
+    private var observers: [NSObjectProtocol] = []
+
+    func activateSystemIntegration(title: String, artwork: UIImage?) {
+        nowTitle = title
+        if let artwork { nowArtwork = artwork }
+        if !integrationActive {
+            integrationActive = true
+            registerRemoteCommands()
+            let center = NotificationCenter.default
+            observers.append(center.addObserver(
+                forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+            ) { [weak self] note in self?.handleInterruption(note) })
+            observers.append(center.addObserver(
+                forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+            ) { [weak self] note in self?.handleRouteChange(note) })
+        }
+        updateNowPlaying(force: true)
+    }
+
+    func deactivateSystemIntegration() {
+        guard integrationActive else { return }
+        integrationActive = false
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
+        let remote = MPRemoteCommandCenter.shared()
+        [remote.playCommand, remote.pauseCommand, remote.togglePlayPauseCommand,
+         remote.stopCommand, remote.nextTrackCommand, remote.previousTrackCommand,
+         remote.skipForwardCommand, remote.skipBackwardCommand,
+         remote.changePlaybackPositionCommand, remote.changePlaybackRateCommand
+        ].forEach { $0.removeTarget(nil); $0.isEnabled = false }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
+    }
+
+    private func registerRemoteCommands() {
+        let remote = MPRemoteCommandCenter.shared()
+        func bind(_ command: MPRemoteCommand, _ action: @escaping (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus) {
+            command.removeTarget(nil)
+            command.isEnabled = true
+            command.addTarget { [weak self] event in
+                guard self != nil else { return .commandFailed }
+                return action(event)
+            }
+        }
+        bind(remote.playCommand) { [weak self] _ in
+            self?.vc?.resumePlayback(); self?.isPlaying = true
+            self?.updateNowPlaying(force: true); return .success
+        }
+        bind(remote.pauseCommand) { [weak self] _ in
+            self?.vc?.pausePlayback(); self?.isPlaying = false
+            self?.updateNowPlaying(force: true); return .success
+        }
+        bind(remote.togglePlayPauseCommand) { [weak self] _ in
+            self?.togglePlay(); self?.updateNowPlaying(force: true); return .success
+        }
+        bind(remote.stopCommand) { [weak self] _ in
+            self?.onStop?(); return .success
+        }
+        bind(remote.nextTrackCommand) { [weak self] _ in
+            (self?.onNext?() ?? false) ? .success : .noSuchContent
+        }
+        bind(remote.previousTrackCommand) { [weak self] _ in
+            (self?.onPrevious?() ?? false) ? .success : .noSuchContent
+        }
+        remote.skipForwardCommand.preferredIntervals = [10]
+        bind(remote.skipForwardCommand) { [weak self] event in
+            guard let self, let e = event as? MPSkipIntervalCommandEvent else { return .commandFailed }
+            seek(to: min(current + e.interval, total > 0 ? total : current + e.interval))
+            return .success
+        }
+        remote.skipBackwardCommand.preferredIntervals = [10]
+        bind(remote.skipBackwardCommand) { [weak self] event in
+            guard let self, let e = event as? MPSkipIntervalCommandEvent else { return .commandFailed }
+            seek(to: max(current - e.interval, 0))
+            return .success
+        }
+        bind(remote.changePlaybackPositionCommand) { [weak self] event in
+            guard let self, let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            seek(to: e.positionTime)
+            return .success
+        }
+        remote.changePlaybackRateCommand.supportedPlaybackRates = [0.5, 1, 1.25, 1.5, 2, 3]
+        bind(remote.changePlaybackRateCommand) { [weak self] event in
+            guard let self, let e = event as? MPChangePlaybackRateCommandEvent else { return .commandFailed }
+            setRate(Double(e.playbackRate))
+            updateNowPlaying(force: true)
+            return .success
+        }
+    }
+
+    /// 内核时间回调统一入口：更新字段 + 节流刷新 Now Playing 进度。
+    func noteTime(current: TimeInterval, total: TimeInterval) {
+        self.current = current
+        if total > 0 { self.total = total }
+        updateNowPlaying()
+    }
+
+    func notePlaying(_ playing: Bool) {
+        isPlaying = playing
+        updateNowPlaying(force: true)
+    }
+
+    func updateNowPlaying(force: Bool = false) {
+        guard integrationActive else { return }
+        let now = Date().timeIntervalSince1970
+        guard force || now - lastNowUpdate >= 1 else { return }
+        lastNowUpdate = now
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: nowTitle,
+            MPMediaItemPropertyPlaybackDuration: total,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: current,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
+            MPNowPlayingInfoPropertyIsLiveStream: false,
+        ]
+        if let image = nowArtwork {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
+    }
+
+    private func handleInterruption(_ note: Notification) {
+        guard let value = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: value) else { return }
+        switch type {
+        case .began:
+            wasPlayingBeforeInterruption = isPlaying
+            if isPlaying { vc?.pausePlayback(); isPlaying = false; updateNowPlaying(force: true) }
+        case .ended:
+            let options = AVAudioSession.InterruptionOptions(
+                rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            if wasPlayingBeforeInterruption, options.contains(.shouldResume) {
+                PlaybackAudioSession.activate()
+                vc?.resumePlayback(); isPlaying = true; updateNowPlaying(force: true)
+            }
+            wasPlayingBeforeInterruption = false
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleRouteChange(_ note: Notification) {
+        guard let value = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              AVAudioSession.RouteChangeReason(rawValue: value) == .oldDeviceUnavailable
+        else { return }
+        // 耳机拔出/蓝牙断开：暂停防外放
+        if isPlaying { vc?.pausePlayback(); isPlaying = false; updateNowPlaying(force: true) }
+    }
 }
 
 struct PlayerView: UIViewControllerRepresentable {
@@ -67,6 +234,10 @@ struct PlayerView: UIViewControllerRepresentable {
     var onEnded: (() -> Void)? = nil
     var onError: (() -> Void)? = nil
     var onTap: (() -> Void)? = nil
+    var artwork: UIImage? = nil
+    var onNext: (() -> Bool)? = nil
+    var onPrevious: (() -> Bool)? = nil
+    var onStop: (() -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIViewController {
         // 设置页选内核：默认 KSPlayer；iOS 16+ 可选 mpv，iOS 15 强制 KSPlayer
@@ -83,7 +254,19 @@ struct PlayerView: UIViewControllerRepresentable {
         engine.onEnded = onEnded
         engine.onError = onError
         engine.onTap = onTap
+        wireSystemIntegration()
         return engine
+    }
+
+    private func wireSystemIntegration() {
+        control?.onNext = onNext
+        control?.onPrevious = onPrevious
+        control?.onStop = onStop
+        control?.activateSystemIntegration(title: title, artwork: artwork)
+    }
+
+    static func dismantleUIViewController(_ uiViewController: UIViewController, coordinator: ()) {
+        (uiViewController as? PlayerEngine)?.control?.deactivateSystemIntegration()
     }
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
@@ -94,6 +277,7 @@ struct PlayerView: UIViewControllerRepresentable {
         engine.onEnded = onEnded
         engine.onError = onError
         engine.onTap = onTap
+        wireSystemIntegration()
         if engine.mediaURL != url {
             engine.startTime = startTime
             engine.load(url: url, title: title)
@@ -138,11 +322,9 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         playerView.onEnded = { [weak self] in self?.onEnded?() }
         playerView.onError = { [weak self] in self?.onError?() }
         playerView.onTime = { [weak self] current, total in
-            guard let control = self?.control else { return }
-            control.current = current
-            if total > 0 { control.total = total }
+            self?.control?.noteTime(current: current, total: total)
         }
-        playerView.onPlaying = { [weak self] playing in self?.control?.isPlaying = playing }
+        playerView.onPlaying = { [weak self] playing in self?.control?.notePlaying(playing) }
 
         // KSPlayer 自带长按倍速手势（0.5s 触发、写死 2.0、松手恢复它记的
         // originalPlaybackRate）必须关掉：它与下面我们自己的长按（0.45s 触发）
@@ -264,6 +446,8 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
             UserDefaults.standard.object(forKey: "subtitle_default") as? Bool ?? true
         options.startPlayTime = startTime
         options.canStartPictureInPictureAutomaticallyFromInline = true
+        // 远程命令归应用层统一注册（双内核一致），KS 不再自注册防双触发
+        options.registerRemoteControll = false
         // 默认倍速（设置页，默认 1.0x）
         options.startPlayRate = Float(PlaybackPrefs.defaultRate)
         // dynamicRange 不写死，默认按片源自动（SDR/HDR10/HLG/杜比视界透传系统显示）

@@ -47,7 +47,7 @@ edit("MEPlayer/KSMEPlayer.swift", [
     }""",
      """    public func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
         playing ? play() : pause()
-        controller.invalidatePlaybackState()
+        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) { controller.invalidatePlaybackState() }
     }"""),
     ("""    public func pictureInPictureController(_: AVPictureInPictureController, skipByInterval skipInterval: CMTime) async {
         seek(time: currentPlaybackTime + skipInterval.seconds) { _ in }
@@ -71,7 +71,7 @@ edit("MEPlayer/KSMEPlayer.swift", [
             CMTimebaseSetTime(controlTimebase, time: CMTime(seconds: target, preferredTimescale: 600))
             CMTimebaseSetRate(controlTimebase, rate: isPlaying ? Double(playbackRate) : 0)
         }
-        controller.invalidatePlaybackState()
+        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) { controller.invalidatePlaybackState() }
     }"""),
     # seek 成功后同步 timebase 速率（原版只 SetTime，暂停/倍速状态下
     # PiP 进度条速率与实际不一致）
@@ -81,7 +81,7 @@ edit("MEPlayer/KSMEPlayer.swift", [
      """                    if let controlTimebase = self.videoOutput?.displayLayer.controlTimebase {
                         CMTimebaseSetTime(controlTimebase, time: CMTime(seconds: self.currentPlaybackTime, preferredTimescale: 600))
                         CMTimebaseSetRate(controlTimebase, rate: self.isPlaying ? Double(self.playbackRate) : 0)
-                        self.pipController?.invalidatePlaybackState()
+                        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) { self.pipController?.invalidatePlaybackState() }
                     }"""),
 ])
 # 2) MEPlayerItem.seek 在非 reading/paused/finished/seeking 状态静默丢弃
@@ -124,4 +124,23 @@ edit("AVPlayer/KSPlayerLayer.swift", [
      "remoteCommand.changePlaybackPositionCommand.isEnabled = true\n        remoteCommand.changePlaybackPositionCommand.addTarget"),
     ("remoteCommand.playCommand.addTarget",
      "remoteCommand.playCommand.isEnabled = true\n        remoteCommand.pauseCommand.isEnabled = true\n        remoteCommand.togglePlayPauseCommand.isEnabled = true\n        remoteCommand.playCommand.addTarget"),
+])
+
+# 系统集成归应用层统一管（双内核一致）：KS layer deinit 原版
+# removeTarget(nil) 会把应用层注册的远程命令一并摘掉，删之；
+# 应用层已关 registerRemoteControll，KS 不再自己注册。
+edit("AVPlayer/KSPlayerLayer.swift", [
+    ("""        MPRemoteCommandCenter.shared().playCommand.removeTarget(nil)
+        MPRemoteCommandCenter.shared().pauseCommand.removeTarget(nil)
+        MPRemoteCommandCenter.shared().togglePlayPauseCommand.removeTarget(nil)
+        MPRemoteCommandCenter.shared().stopCommand.removeTarget(nil)
+        MPRemoteCommandCenter.shared().nextTrackCommand.removeTarget(nil)
+        MPRemoteCommandCenter.shared().previousTrackCommand.removeTarget(nil)
+        MPRemoteCommandCenter.shared().changeRepeatModeCommand.removeTarget(nil)
+        MPRemoteCommandCenter.shared().changePlaybackRateCommand.removeTarget(nil)
+        MPRemoteCommandCenter.shared().skipForwardCommand.removeTarget(nil)
+        MPRemoteCommandCenter.shared().skipBackwardCommand.removeTarget(nil)
+        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.removeTarget(nil)
+        MPRemoteCommandCenter.shared().enableLanguageOptionCommand.removeTarget(nil)
+""", ""),
 ])

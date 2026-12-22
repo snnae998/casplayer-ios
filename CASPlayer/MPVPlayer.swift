@@ -368,7 +368,7 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                             // 丢弃（与 KS 共用 PlaybackProgressSanitizer），
                             // end-file 按最后一个真实进度判提前结束。
                             guard self.sanitizer.accept(current: current, total: 0) else { break }
-                            control.current = current
+                            control.noteTime(current: current, total: control.total)
                             if current - self.lastReport >= 5
                                 || (control.total > 0 && control.total - current < 5) {
                                 self.lastReport = current
@@ -376,9 +376,9 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                             }
                         case "duration":
                             let total = doubleValue
-                            if total > 0 { control.total = total; self.sanitizer.noteTotal(total) }
+                            if total > 0 { control.noteTime(current: control.current, total: total); self.sanitizer.noteTotal(total) }
                         case "pause":
-                            control.isPlaying = !(flagValue > 0)
+                            control.notePlaying(!(flagValue > 0))
                         default: break
                         }
                     }

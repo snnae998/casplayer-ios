@@ -1,4 +1,5 @@
 import SwiftUI
+import AVKit
 import UIKit
 
 @MainActor
@@ -897,7 +898,17 @@ struct SeriesDetailView: View {
                                },
                                onEnded: { playNextIfEnabled() },
                                onError: { reconnectAfterLinkError() },
-                               onTap: { togglePlayerControls() })
+                               onTap: { togglePlayerControls() },
+                               artwork: posterImage ?? backdropImage,
+                               onNext: {
+                                   guard let target = adjacentEpisode(offset: 1) else { return false }
+                                   Task { await play(target) }; return true
+                               },
+                               onPrevious: {
+                                   guard let target = adjacentEpisode(offset: -1) else { return false }
+                                   Task { await play(target) }; return true
+                               },
+                               onStop: { closePlayer() })
                     .ignoresSafeArea()
                 }
                 // 1.02 式浮层：上一集/下一集 + 选集/关闭，随控制栏显隐；
@@ -913,6 +924,11 @@ struct SeriesDetailView: View {
                 .opacity(playerControlsVisible ? 1 : 0)
                 .allowsHitTesting(playerControlsVisible)
                 HStack(spacing: 12) {
+                    // AirPlay 入口（双内核）：KS 走系统投屏，mpv 无视频
+                    // 投屏通道、只有音频路由
+                    RoutePickerButton()
+                        .frame(width: 40, height: 40)
+                        .background(.black.opacity(0.45), in: Circle())
                     glassButton("list.bullet") { openEpisodeList() }
                     glassButton("xmark") { closePlayer() }
                 }
@@ -3665,4 +3681,17 @@ struct HideTabBar: ViewModifier {
         }
         .background(SwipeBackEnabler())
     }
+}
+
+
+/// AirPlay/音频路由选择按钮（系统 AVRoutePickerView）。
+struct RoutePickerButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .white
+        view.activeTintColor = .white
+        view.prioritizesVideoDevices = true
+        return view
+    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
