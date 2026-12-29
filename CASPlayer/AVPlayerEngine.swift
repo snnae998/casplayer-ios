@@ -1264,6 +1264,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         control?.rate = PlaybackPrefs.defaultRate
         control?.current = startTime
         control?.total = 0
+        control?.buffered = startTime
         control?.isPlaying = true
         PlaybackAudioSession.activate()
         hlsServer.cancelSession()
@@ -1449,7 +1450,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
     private func playItem(_ item: AVPlayerItem, seekTo time: TimeInterval) {
         readyTimeout?.cancel()
         statusObservation?.invalidate()
-        item.preferredForwardBufferDuration = 10
+        item.preferredForwardBufferDuration = 300
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             DispatchQueue.main.async {
                 guard let self, self.player.currentItem === item else { return }
@@ -1550,6 +1551,20 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
             if self.player.timeControlStatus == .playing { self.startedPlaying = true }
             guard self.sanitizer.accept(current: current, total: total) else { return }
             self.control?.noteTime(current: current, total: total)
+            // 缓冲段：直链读 loadedTimeRanges 最远端；拆封装读已生成
+            // 分片时长（本地 HLS 的 loadedTimeRanges 只到已拉分片，
+            // 已生成更能反映真实预加载进度），两者取大。
+            var bufferedEnd = current
+            if let ranges = self.player.currentItem?.loadedTimeRanges {
+                for range in ranges {
+                    let end = self.offset + CMTimeGetSeconds(CMTimeRangeGetEnd(range.timeRangeValue))
+                    if end.isFinite { bufferedEnd = max(bufferedEnd, end) }
+                }
+            }
+            if self.mode == .remux {
+                bufferedEnd = max(bufferedEnd, self.offset + self.hlsServer.generatedDuration)
+            }
+            self.control?.noteBuffered(bufferedEnd)
             if current - self.lastReport >= 5 || (total > 0 && total - current < 5) {
                 self.lastReport = current
                 self.onProgress?(current, total)

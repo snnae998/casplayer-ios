@@ -224,8 +224,10 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
             ("slang", "chi,zho,cn,zh"),
             ("alang", "chi,zho,cn,zh"),
             ("cache", "yes"),
-            ("demuxer-max-bytes", "150MiB"),
-            ("demuxer-max-back-bytes", "50MiB"),
+            ("cache-secs", "600"),
+            ("demuxer-readahead-secs", "600"),
+            ("demuxer-max-bytes", "800MiB"),
+            ("demuxer-max-back-bytes", "200MiB"),
             ("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"),
             ("keep-open", "no"),
             ("osc", "no"),
@@ -236,6 +238,7 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
         _ = api.setOptionString(handle, "sid", subtitleOn ? "auto" : "no")
         _ = api.initialize(handle)
         _ = api.observeProperty(handle, 0, "time-pos", MPVConst.formatDouble)
+        _ = api.observeProperty(handle, 0, "demuxer-cache-time", MPVConst.formatDouble)
         _ = api.observeProperty(handle, 0, "duration", MPVConst.formatDouble)
         _ = api.observeProperty(handle, 0, "pause", MPVConst.formatFlag)
         api.setWakeupCallback(handle, { ctx in
@@ -252,6 +255,7 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
         control?.rate = PlaybackPrefs.defaultRate
         control?.current = startTime
         control?.total = 0
+        control?.buffered = startTime
         control?.isPlaying = true
         lastReport = -10
         sanitizer.reset(startTime: startTime)
@@ -374,6 +378,8 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
                                 self.lastReport = current
                                 self.onProgress?(current, control.total)
                             }
+                        case "demuxer-cache-time":
+                            control.noteBuffered(doubleValue)
                         case "duration":
                             let total = doubleValue
                             if total > 0 { control.noteTime(current: control.current, total: total); self.sanitizer.noteTotal(total) }

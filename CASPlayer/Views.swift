@@ -422,7 +422,7 @@ struct LoginPromptCard: View {
                     .frame(width: 44, height: 44)
                     .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("登录片池").font(.system(size: 15, weight: .medium)).foregroundStyle(.primary)
+                    Text("登录 CAS片池").font(.system(size: 15, weight: .medium)).foregroundStyle(.primary)
                     Text("授权后浏览海报墙、搜索剧集，取用免配额")
                         .font(.system(size: 13)).foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
@@ -459,9 +459,9 @@ struct AuthView: View {
             Image(systemName: "play.tv")
                 .font(.system(size: 56))
                 .foregroundStyle(.tint)
-            Text("授权 CASPlayer 访问你的片池账号")
+            Text("授权 CASPlayer 访问你的 CAS片池账户")
                 .font(.headline)
-            Text("取用免配额，不扣每小时额度。授权后可在片池网页「账号 → 授权应用」里随时解除。")
+            Text("取用免配额，不扣每小时额度。授权后可在 CAS片池网页「账号 → 授权应用」里随时解除。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -470,7 +470,7 @@ struct AuthView: View {
                 Text(userCode)
                     .font(.system(size: 34, weight: .bold, design: .monospaced))
                     .textSelection(.enabled)
-                Text("在片池网页输入这个短码并点「同意授权」")
+                Text("在 CAS片池网页输入这个短码并点「同意授权」")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 if let verifyURL {
@@ -772,6 +772,11 @@ struct SeriesDetailView: View {
     @State private var reconnectBaseTime: TimeInterval = 0
     @State private var reconnecting = false
     @State private var watchdogTask: Task<Void, Never>?
+    /// 1.08：拖进度目标与停滞监测。旧直链的新 Range
+    /// 请求可能被天翼拒绝，一拖就停；4 秒没落到目标就重新还原取链
+    /// 并从拖动目标续播，不等 25 秒看门狗、也不回到拖动前位置。
+    @State private var pendingSeekTarget: TimeInterval?
+    @State private var seekRecoveryTask: Task<Void, Never>?
     @State private var lastAdvanceAt = Date()
     @State private var lastAdvanceCurrent: TimeInterval = 0
     @State private var startTime: TimeInterval = 0
@@ -879,16 +884,14 @@ struct SeriesDetailView: View {
         // 点集弹出全屏播放器并强制横屏，退出回详情竖屏；详情不再内嵌播放器
         .fullScreenCover(isPresented: $showPlayer, onDismiss: {
             Orientation.portrait()
-            // 还原文件按保留时长复用（秒传按大小扣额度），退出不立即删；
-            // 清正在播标记后触发过期清理（播放后触发，iOS无后台定时）。
+            // 1.08：当前集播放期间保留，退出播放后直删，不留回收站。
             if let file = playingFile {
-                Task {
-                    await Cloud189.shared.clearPlayingFileId(ifMatches: file.fileId)
-                    _ = await Cloud189.shared.runCleanupOnce()
-                }
+                Task { await Cloud189.shared.deleteAfterPlayback(file) }
             }
             sleepTask?.cancel(); sleepTask = nil
             watchdogTask?.cancel(); watchdogTask = nil
+            seekRecoveryTask?.cancel(); seekRecoveryTask = nil
+            pendingSeekTarget = nil
             reconnectAttempts = 0
             reconnecting = false
             PlaybackDiagnostics.log("播放器关闭")
@@ -899,6 +902,7 @@ struct SeriesDetailView: View {
             playerSourceChoices = []
             playingId = nil
             playingEntry = nil
+            playingFile = nil
             engineOverride = nil
         }) {
             // GeometryReader 取窗口尺寸（iPad 分屏/台前调度窗口≠屏幕，
@@ -939,6 +943,12 @@ struct SeriesDetailView: View {
                                        ProgressStore.save(seriesKey: seriesKey, entryId: playingId,
                                                           current: current, total: total)
                                    }
+                                   // 拖进度已落到目标附近：取消停滞监测
+                                   if let target = pendingSeekTarget,
+                                      current >= target - 2, current <= target + 15 {
+                                       pendingSeekTarget = nil
+                                       seekRecoveryTask?.cancel(); seekRecoveryTask = nil
+                                   }
                                },
                                onEnded: { playNextIfEnabled() },
                                onError: { reconnectAfterLinkError() },
@@ -953,6 +963,7 @@ struct SeriesDetailView: View {
                                    Task { await play(target) }; return true
                                },
                                onStop: { closePlayer() },
+                               onSeek: { target in handleSeek(target) },
                                engineOverride: engineOverride,
                                onEngineSwitch: { engine, message in
                                    PlaybackDiagnostics.log("切内核触发 ->\(engine)：\(message)")
@@ -1086,6 +1097,8 @@ struct SeriesDetailView: View {
                                current: playerControl.current, total: playerControl.total)
             progressTick += 1
         }
+        seekRecoveryTask?.cancel(); seekRecoveryTask = nil
+        pendingSeekTarget = nil
         Orientation.portrait()
         showPlayer = false
     }
@@ -1102,19 +1115,19 @@ struct SeriesDetailView: View {
                 }
                 Text(playerTimeLabel(scrubValue ?? playerControl.current))
                     .font(.caption.monospacedDigit()).foregroundStyle(.white)
-                Slider(value: Binding(
-                    get: { scrubValue ?? playerControl.current },
-                    set: { scrubValue = $0 }
-                ), in: 0...max(playerControl.total, 1)) { editing in
-                    if editing {
+                BufferedSeekBar(
+                    current: scrubValue ?? playerControl.current,
+                    buffered: playerControl.buffered,
+                    total: max(playerControl.total, 1),
+                    onScrub: { value in
                         hideControlsTask?.cancel()
-                    } else if let target = scrubValue {
+                        scrubValue = value
+                    },
+                    onCommit: { target in
                         playerControl.seek(to: target)
                         scrubValue = nil
                         showPlayerControls()
-                    }
-                }
-                .tint(.white)
+                    })
                 Text(playerTimeLabel(playerControl.total))
                     .font(.caption.monospacedDigit()).foregroundStyle(.white)
                 Menu {
@@ -2317,7 +2330,7 @@ struct SeriesDetailView: View {
             ProgressStore.clear(seriesKey: seriesKey, entryId: playingId)
             progressTick += 1
         }
-        // 切集不删上一集还原文件，按保留时长复用不重复扣额度
+        // 1.08：播完连播时，play() 拿到下一集后直删上一集；无下一集走退出直删。
         let enabled = UserDefaults.standard.object(forKey: "auto_next") as? Bool ?? true
         guard enabled, let next = adjacentEpisode(offset: 1) else {
             PlaybackDiagnostics.log("真播完，无下一集或连播关，关闭播放器")
@@ -2327,10 +2340,59 @@ struct SeriesDetailView: View {
         Task { await play(next) }
     }
 
+    /// 1.08：拖进度停滞监测。先让内核原生 seek（命中缓冲最快）；
+    /// 4 秒后还没落到目标附近、或落到了却没在播，判定旧直链 Range
+    /// 被拒（直链失效时常见），重新还原取链并从拖动目标续播。
+    /// 暂停状态下拖动且已落到目标不打扰；集尾附近不监测。
+    private func handleSeek(_ rawTarget: TimeInterval) {
+        guard showPlayer, playingEntry != nil, !reconnecting else { return }
+        let target = max(0, rawTarget)
+        let total = playerControl.total
+        seekRecoveryTask?.cancel(); seekRecoveryTask = nil
+        if total > 0, target >= total - 15 {
+            pendingSeekTarget = nil
+            return
+        }
+        let wasPlaying = playerControl.isPlaying
+        pendingSeekTarget = target
+        PlaybackDiagnostics.log("拖进度监测 目标=\(Int(target))s 播放中=\(wasPlaying)")
+        seekRecoveryTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled, showPlayer, !reconnecting,
+                  pendingSeekTarget == target else { return }
+            let current = playerControl.current
+            let landed = current >= target - 2 && current <= target + 15
+            if landed, !wasPlaying {
+                pendingSeekTarget = nil
+                seekRecoveryTask = nil
+                PlaybackDiagnostics.log("拖进度已落地（暂停） 当前=\(Int(current))s")
+                return
+            }
+            if landed, playerControl.isPlaying {
+                // 控件 seek 会先把 current 写成目标，不能只看位置：
+                // 再观察 2 秒进度是否真推进，冻住仍按停滞处理。
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled, showPlayer, !reconnecting,
+                      pendingSeekTarget == target else { return }
+                if playerControl.current > current + 0.5 {
+                    pendingSeekTarget = nil
+                    seekRecoveryTask = nil
+                    PlaybackDiagnostics.log("拖进度已落地并推进 当前=\(Int(playerControl.current))s")
+                    return
+                }
+            }
+            PlaybackDiagnostics.log("拖进度停滞 当前=\(Int(current))s 目标=\(Int(target))s 播放中=\(playerControl.isPlaying)，重新还原取链")
+            playerNotice = "拖进度后直链中断，正在重新还原取链…"
+            reconnectAfterLinkError(reason: "拖进度停滞", resumeAt: target)
+        }
+    }
+
     /// 直链断了（seek 重连/CDN 拒 Range/卡死看门狗）：自动重新还原取链续播。
     /// 可重复触发（旧版同一集只一次，第二次断播卡死）；防死循环靠
     /// 次数上限+退避，进度推进 30 秒后计数清零（见 onProgress）。
-    private func reconnectAfterLinkError(reason: String = "断流") {
+    /// resumeAt 优先（拖进度目标），其次未完成的拖进度目标，最后真实进度。
+    private func reconnectAfterLinkError(reason: String = "断流",
+                                         resumeAt: TimeInterval? = nil) {
         guard let ep = playingEntry, showPlayer else {
             PlaybackDiagnostics.log("重连触发被忽略（无正在播条目）原因=\(reason)")
             return
@@ -2344,11 +2406,13 @@ struct SeriesDetailView: View {
             playerNotice = "多次重连失败，请退出重试"
             return
         }
+        let resume = resumeAt ?? pendingSeekTarget ?? lastPlayTime
+        seekRecoveryTask?.cancel(); seekRecoveryTask = nil
+        pendingSeekTarget = nil
         reconnectAttempts += 1
-        reconnectBaseTime = lastPlayTime
+        reconnectBaseTime = resume
         reconnecting = true
         let attempt = reconnectAttempts
-        let resume = lastPlayTime
         PlaybackDiagnostics.log("断流重连触发 第\(attempt)次 原因=\(reason) 续播点=\(Int(resume))s 集=\(episodeShort(ep))")
         errorText = "直链中断，正在重新还原取链…"
         playerNotice = errorText
@@ -2504,6 +2568,7 @@ struct SeriesDetailView: View {
             UIApplication.shared.open(url) { opened in
                 DispatchQueue.main.async {
                     if opened {
+                        // 外部播放期间保留当前集，避免拖进度直链被拒；过期清理兜底。
                         ProgressStore.saveLastPlayed(seriesKey: seriesKey, entry: ep)
                         selectedGroupId = targetGroup(for: ep).first?.id
                         progressTick += 1
@@ -2531,6 +2596,8 @@ struct SeriesDetailView: View {
         if !isReconnect {
             reconnectAttempts = 0
             reconnecting = false
+            seekRecoveryTask?.cancel(); seekRecoveryTask = nil
+            pendingSeekTarget = nil
         }
         PlaybackDiagnostics.log("准备播放 集=\(episodeShort(ep)) 重连=\(isReconnect) 续播点=\(resumeAt.map { Int($0) } ?? -1)")
         if ep.id != playingId { engineOverride = nil }
@@ -2551,8 +2618,8 @@ struct SeriesDetailView: View {
             do { restored = try await Cloud189.shared.restoreAndPlayURL(cas) }
             catch let e as StageError { throw e }
             catch { throw StageError(stage: "天翼秒传还原", underlying: error) }
-            // 安卓逻辑：记录日志 fileId 复用/收编/秒传，文件按保留时长留存；
-            // 播完/切集/退出都不立即删，超过保留时长没播才过期清理。
+            // 1.08：当前集保留不删，保证拖进度和大预加载；换集后删上一集。
+            let previousFile = playingFile
             let record = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)
             startTime = resumeAt ?? ((record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0)
             playURL = restored.url
@@ -2569,6 +2636,9 @@ struct SeriesDetailView: View {
             ProgressStore.saveLastPlayed(seriesKey: seriesKey, entry: ep)
             progressTick += 1
             showPlayer = true
+            if let previousFile, previousFile.fileId != restored.fileId {
+                Task { await Cloud189.shared.deleteAfterPlayback(previousFile) }
+            }
             lastAdvanceAt = Date()
             lastAdvanceCurrent = startTime
             startWatchdog()
@@ -2807,7 +2877,7 @@ func maskAccount(_ raw: String) -> String {
 /// 设置页按目标图：片池大卡 + 分组白卡，图标浅灰圆底；
 /// 所有填写项收进二级页，主页只露状态行与开关。
 struct SettingsView: View {
-    /// 测试版显示「1.06 (3)」；正式版只显「1.06」（构建号为 0 时）。
+    /// 测试版显示「1.08 (3)」；正式版只显「1.08」（构建号为 0 时）。
     static var versionLabel: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
@@ -2839,11 +2909,11 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 26) {
                 poolCard
 
-                section("片池", footer: "片池换域名时在这里改，改后立即生效") {
+                section("域名", footer: "换域名时在这里改，改后立即生效") {
                     NavigationLink {
                         PoolDomainEditView(poolDomain: $poolDomain)
                     } label: {
-                        navRow("globe", .teal, "片池域名",
+                        navRow("globe", .teal, "CAS片池",
                                URL(string: poolDomain)?.host ?? poolDomain)
                     }
                     .buttonStyle(.plain)
@@ -3019,7 +3089,7 @@ struct SettingsView: View {
         } label: {
             HStack(spacing: 12) {
                 icon("person.fill", .orange)
-                Text("片池账号")
+                Text("CAS片池")
                     .font(.system(size: 16))
                     .foregroundColor(Color(uiColor: .label))
                 Spacer(minLength: 8)
@@ -3038,7 +3108,7 @@ struct SettingsView: View {
     }
 
     private var poolSubtitle: String {
-        guard state.authorized else { return "未登录 · 点按登录片池" }
+        guard state.authorized else { return "未登录 · 点按登录 CAS片池" }
         if let name = state.accountName, !name.isEmpty {
             return "\(maskAccount(name)) · 免配额"
         }
@@ -3192,7 +3262,7 @@ struct PoolDomainEditView: View {
 
     var body: some View {
         Form {
-            Section("片池域名") {
+            Section("域名") {
                 TextField("https://caspool.339669.xyz", text: $text)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -3217,7 +3287,7 @@ struct PoolDomainEditView: View {
                 Text(message ?? "默认 \(CasPoolConfig.defaultBase)，只填域名即可，https 可省略")
             }
         }
-        .navigationTitle("片池域名")
+        .navigationTitle("CAS片池")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -3229,14 +3299,14 @@ struct PoolAccountView: View {
 
     var body: some View {
         Form {
-            Section("片池账号") {
+            Section("账户") {
                 HStack { Text("授权状态"); Spacer(); Text(state.authorized ? "已授权 · 免配额" : "未登录").foregroundStyle(.secondary) }
                 if state.authorized, let name = state.accountName, !name.isEmpty {
                     HStack { Text("账号"); Spacer(); Text(maskAccount(name)).foregroundStyle(.secondary) }
                 }
             }
             Section {
-                Button(state.authorized ? "重新授权" : "登录片池") { showAuth = true }
+                Button(state.authorized ? "重新授权" : "登录 CAS片池") { showAuth = true }
                 if state.authorized {
                     Button("退出登录", role: .destructive) {
                         Task {
@@ -3247,7 +3317,7 @@ struct PoolAccountView: View {
                 }
             }
         }
-        .navigationTitle("片池账号")
+        .navigationTitle("CAS片池")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showAuth) {
             NavigationView { AuthView(state: state) }
@@ -3908,4 +3978,46 @@ struct RoutePickerButton: UIViewRepresentable {
         return view
     }
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+/// SenPlayer 式三段进度条（1.08）：已播白色实段、已加载浅灰段
+/// （播放点前方）、未加载暗段，圆点拖动 seek。系统 Slider 画不了
+/// 缓冲段，故自绘；mpv / 系统 AV 共用此底栏，KS 内核走其自带
+/// 进度条（patch-ks 给 KSSlider 补同款缓冲段）。
+private struct BufferedSeekBar: View {
+    let current: TimeInterval
+    let buffered: TimeInterval
+    let total: TimeInterval
+    let onScrub: (TimeInterval) -> Void
+    let onCommit: (TimeInterval) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(geo.size.width, 1)
+            let playedFrac = min(max(current / total, 0), 1)
+            let bufferedFrac = min(max(buffered / total, playedFrac), 1)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.25))
+                    .frame(width: width, height: 4)
+                Capsule().fill(Color.white.opacity(0.5))
+                    .frame(width: width * bufferedFrac, height: 4)
+                Capsule().fill(Color.white)
+                    .frame(width: width * playedFrac, height: 4)
+                Circle().fill(Color.white)
+                    .frame(width: 14, height: 14)
+                    .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                    .offset(x: min(max(width * playedFrac - 7, 0), width - 14))
+            }
+            .frame(width: width, height: 28)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                let frac = min(max(value.location.x / width, 0), 1)
+                onScrub(frac * total)
+            }.onEnded { value in
+                let frac = min(max(value.location.x / width, 0), 1)
+                onCommit(frac * total)
+            })
+        }
+        .frame(height: 28)
+    }
 }

@@ -209,3 +209,81 @@ edit("MEPlayer/KSMEPlayer.swift", [
     }"""),
 ])
 print("patched pip layer stability")
+
+# 1.08 缓冲段（照 SenPlayer）：KS 自带进度条只有已播/未播两段，
+# 看不到已加载到哪。给 KSSlider 加一层浅灰缓冲段（播放点前方），
+# PlayerToolBar 增 bufferedTime，VideoPlayerView 时间回调把
+# layer.player.playableTime（KSMEPlayer: current+loadedTime）喂进来。
+edit("Core/UIKitExtend.swift", [
+    ("""    public var trackHeigt = CGFloat(2)
+    public var isPlayable = false""",
+     """    public var trackHeigt = CGFloat(2)
+    public var isPlayable = false
+    /// 已加载到的位置（与 value 同单位：秒）。浅灰段画在轨道上、
+    /// 已播白色段之下，只露出播放点前方的已缓冲部分。
+    public var bufferedValue: Float = 0 {
+        didSet { if bufferedValue != oldValue { setNeedsLayout() } }
+    }
+    private let bufferedView: UIView = {
+        let view = UIView()
+        view.backgroundColor = UIColor.white.withAlphaComponent(0.5)
+        view.isUserInteractionEnabled = false
+        view.layer.cornerRadius = 1.5
+        return view
+    }()"""),
+    ("""        addGestureRecognizer(tapGesture)
+        addGestureRecognizer(panGesture)""",
+     """        addGestureRecognizer(tapGesture)
+        addGestureRecognizer(panGesture)
+        insertSubview(bufferedView, at: 0)"""),
+    ("""    override open func thumbRect(forBounds bounds: CGRect, trackRect rect: CGRect, value: Float) -> CGRect {""",
+     """    override open func layoutSubviews() {
+        super.layoutSubviews()
+        let track = trackRect(forBounds: bounds)
+        let range = maximumValue - minimumValue
+        let fraction = range > 0
+            ? min(max((bufferedValue - minimumValue) / range, 0), 1) : 0
+        let height = max(trackHeigt, 3)
+        bufferedView.frame = CGRect(
+            x: track.origin.x,
+            y: track.origin.y + (track.height - height) / 2,
+            width: track.width * CGFloat(fraction),
+            height: height)
+    }
+
+    override open func thumbRect(forBounds bounds: CGRect, trackRect rect: CGRect, value: Float) -> CGRect {"""),
+])
+edit("Core/PlayerToolBar.swift", [
+    ("""    public var isLiveStream: Bool {""",
+     """    /// 已加载到的时间点（缓冲段终点），喂给 timeSlider 画浅灰段。
+    public var bufferedTime: TimeInterval = 0 {
+        didSet {
+            if !bufferedTime.isNaN, bufferedTime != oldValue {
+                timeSlider.bufferedValue = Float(bufferedTime)
+            }
+        }
+    }
+
+    public var isLiveStream: Bool {"""),
+    ("""        currentTime = 0
+        totalTime = 0
+        playButton.isSelected = false
+        timeSlider.value = 0.0""",
+     """        currentTime = 0
+        totalTime = 0
+        bufferedTime = 0
+        playButton.isSelected = false
+        timeSlider.value = 0.0
+        timeSlider.bufferedValue = 0"""),
+])
+edit("Video/VideoPlayerView.swift", [
+    ("""    override open func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
+        guard !isSliderSliding else { return }
+        super.player(layer: layer, currentTime: currentTime, totalTime: totalTime)""",
+     """    override open func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
+        // 缓冲段终点：拖动中也照常更新（只动浅灰段，不抢滑块位置）
+        toolBar.bufferedTime = layer.player.playableTime
+        guard !isSliderSliding else { return }
+        super.player(layer: layer, currentTime: currentTime, totalTime: totalTime)"""),
+])
+print("patched buffered segment")

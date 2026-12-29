@@ -41,6 +41,10 @@ final class PlayerControl: ObservableObject {
     @Published var isPlaying = true
     @Published var current: TimeInterval = 0
     @Published var total: TimeInterval = 0
+    /// 已加载到的时间点（1.08 缓冲段）：进度条在播放点前方画浅色段，
+    /// 三内核分别上报（mpv demuxer-cache-time / AV loadedTimeRanges
+    /// 或拆封装已生成时长 / KS playableTime）。
+    @Published var buffered: TimeInterval = 0
     @Published var rate: Double = 1
     weak var vc: PlayerEngine?
 
@@ -51,8 +55,10 @@ final class PlayerControl: ObservableObject {
     }
     func seek(to time: TimeInterval) {
         PlaybackDiagnostics.log("控件 seek \(Int(current))s -> \(Int(time))s")
+        onSeek?(time)
         vc?.seekPlayback(to: time)
         current = time
+        if buffered < time { buffered = time }
         updateNowPlaying(force: true)
     }
     func setRate(_ value: Double) {
@@ -78,6 +84,9 @@ final class PlayerControl: ObservableObject {
     var onNext: (() -> Bool)?
     var onPrevious: (() -> Bool)?
     var onStop: (() -> Void)?
+    /// 1.08：用户拖进度通知上层。旧直链的新 Range 请求
+    /// 可能被天翼拒绝，上层据此监测是否落到目标、停滞则重新还原取链。
+    var onSeek: ((TimeInterval) -> Void)?
     private var nowTitle = ""
     private var nowArtwork: UIImage?
     private var integrationActive = false
@@ -183,7 +192,20 @@ final class PlayerControl: ObservableObject {
     func noteTime(current: TimeInterval, total: TimeInterval) {
         self.current = current
         if total > 0 { self.total = total }
+        if buffered < current { buffered = current }
+        if self.total > 0, buffered > self.total { buffered = self.total }
         updateNowPlaying()
+    }
+
+    /// 内核上报已加载位置。正常只前进；seek 后缓存终点大幅回退
+    /// （>5 秒）时跟随回退，免得缓冲段虚报旧位置。
+    func noteBuffered(_ time: TimeInterval) {
+        guard time.isFinite else { return }
+        if time > buffered {
+            buffered = total > 0 ? min(time, total) : time
+        } else if time < buffered - 5 {
+            buffered = max(time, current)
+        }
     }
 
     func notePlaying(_ playing: Bool) {
@@ -254,6 +276,7 @@ struct PlayerView: UIViewControllerRepresentable {
     var onNext: (() -> Bool)? = nil
     var onPrevious: (() -> Bool)? = nil
     var onStop: (() -> Void)? = nil
+    var onSeek: ((TimeInterval) -> Void)? = nil
     /// 本集强制内核（系统 AV 回退 KS 时上层置位，配合 .id 重建）。
     var engineOverride: String? = nil
     var onEngineSwitch: ((String, String) -> Void)? = nil
@@ -290,6 +313,7 @@ struct PlayerView: UIViewControllerRepresentable {
         control?.onNext = onNext
         control?.onPrevious = onPrevious
         control?.onStop = onStop
+        control?.onSeek = onSeek
         control?.activateSystemIntegration(title: title, artwork: artwork)
     }
 
@@ -365,9 +389,15 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         playerView.onEnded = { [weak self] in self?.onEnded?() }
         playerView.onError = { [weak self] in self?.onError?() }
         playerView.onTime = { [weak self] current, total in
-            self?.control?.noteTime(current: current, total: total)
+            guard let self else { return }
+            self.control?.noteTime(current: current, total: total)
+            if let playable = self.playerView.playerLayer?.player.playableTime {
+                self.control?.noteBuffered(playable)
+            }
         }
         playerView.onPlaying = { [weak self] playing in self?.control?.notePlaying(playing) }
+        // KS 自带进度条/手势 seek 不走 PlayerControl.seek，单独透传上层监测停滞
+        playerView.onSeek = { [weak self] target in self?.control?.onSeek?(target) }
 
         // KSPlayer 自带长按倍速手势（0.5s 触发、写死 2.0、松手恢复它记的
         // originalPlaybackRate）必须关掉：它与下面我们自己的长按（0.45s 触发）
@@ -482,8 +512,9 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         let options = KSOptions()
         options.hardwareDecode = true
         options.userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-        options.preferredForwardBufferDuration = 3
-        options.maxBufferDuration = 30
+        // 1.08 大预加载：持续往前下载，拖进度尽量命中已缓冲范围。
+        options.preferredForwardBufferDuration = 300
+        options.maxBufferDuration = 600
         // 字幕默认开关（设置页，默认开）
         options.autoSelectEmbedSubtitle =
             UserDefaults.standard.object(forKey: "subtitle_default") as? Bool ?? true
@@ -498,6 +529,7 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         control?.rate = PlaybackPrefs.defaultRate
         control?.current = startTime
         control?.total = 0
+        control?.buffered = startTime
         control?.isPlaying = true
         PlaybackAudioSession.activate()
         PlaybackDiagnostics.log("KS 起播 \(PlaybackDiagnostics.masked(url)) start=\(Int(startTime))s")
@@ -521,7 +553,11 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
 
     func resumePlayback() { PlaybackAudioSession.activate(); playerView.play() }
     func pausePlayback() { playerView.pause() }
-    func seekPlayback(to time: TimeInterval) { playerView.seek(time: time) { _ in } }
+    func seekPlayback(to time: TimeInterval) {
+        // PlayerControl.seek 已通知上层，这次内部 seek 不重复通知
+        playerView.suppressNextSeekCallback = true
+        playerView.seek(time: time) { _ in }
+    }
     func setPlaybackRate(_ rate: Float) { playerView.setRate(rate) }
 
     func audioTrackList() -> [(name: String, enabled: Bool)] {
@@ -656,6 +692,19 @@ final class ProgressPlayerView: IOSVideoPlayerView {
     var onError: (() -> Void)?
     var onTime: ((TimeInterval, TimeInterval) -> Void)?
     var onPlaying: ((Bool) -> Void)?
+    /// KS 自带进度条/手势 seek 通知（1.08 拖进度停滞监测）。
+    var onSeek: ((TimeInterval) -> Void)?
+    var suppressNextSeekCallback = false
+
+    override func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
+        if suppressNextSeekCallback {
+            suppressNextSeekCallback = false
+        } else {
+            PlaybackDiagnostics.log("KS seek -> \(Int(time))s")
+            onSeek?(time)
+        }
+        super.seek(time: time, completion: completion)
+    }
 
     // 1.02 式：KSPlayer 自带顶/底控件照常显示。
 
