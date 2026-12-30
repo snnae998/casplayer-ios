@@ -8,7 +8,7 @@ App 内天翼账号秒传还原到个人云 `CASPlayer` 文件夹 → 取直链 
 
 - 片池令牌与天翼账号密码只存手机 Keychain，不上传任何服务器。
 - refresh 轮换单飞串行，旧 refresh 不重试（作者对接指南 §7.2）。
-- 构建：GitHub Actions macos-26 + XcodeGen，无签名打包 Payload IPA。
+- 构建：GitHub Actions macos-15 + XcodeGen，无签名打包 Payload IPA。
 
 ## 1.08
 
