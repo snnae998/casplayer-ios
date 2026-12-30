@@ -34,8 +34,6 @@ actor Cloud189 {
     func clearPlayingFileId(ifMatches id: String) {
         if currentPlayingFileId == id { currentPlayingFileId = nil }
     }
-    /// 当前集保留期间防重复直删的 fileId。
-    private var directDeleteScheduled: Set<String> = []
     private var sessionKey: String?
     private var sessionSecret: String?
 
@@ -333,64 +331,15 @@ actor Cloud189 {
         return cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
 
-    /// 1.08：当前播放集不删，换集/播完/退出后直删上一集。
-    /// 直删 = DELETE 进回收站后，立即按同一 fileId 做 CLEAR_RECYCLE 逐文件
-    /// 永久删除，不留回收站、不占空间；绝不用 EMPTY_RECYCLE 清整个回收站。
-    func deleteAfterPlayback(_ file: RestoredFile) {
-        guard !directDeleteScheduled.contains(file.fileId) else { return }
-        directDeleteScheduled.insert(file.fileId)
-        Task { await self.performDirectDelete(file) }
-    }
-
-    private func performDirectDelete(_ file: RestoredFile) async {
-        defer { directDeleteScheduled.remove(file.fileId) }
-        var lastError: Error?
-        for attempt in 0..<3 {
-            do {
-                try await deleteDirect(fileId: file.fileId, fileName: file.fileName,
-                                       folderId: file.folderId)
-                RestoreRecordStore.removeByFileId(file.fileId)
-                clearPlayingFileId(ifMatches: file.fileId)
-                return
-            } catch {
-                lastError = error
-                if attempt < 2 {
-                    try? await Task.sleep(nanoseconds: UInt64(attempt + 1) * 2_000_000_000)
-                }
-            }
-        }
-        print("CASPlayer direct-delete failed file=\(file.fileId): \(lastError?.localizedDescription ?? "")")
-    }
-
-    /// 逐文件永久删除：DELETE + CLEAR_RECYCLE（同一 taskInfos）。
-    func deleteDirect(fileId: String, fileName: String, folderId: String) async throws {
-        try await ensureLogin()
-        let infos = "[{\"fileId\":\"\(fileId)\",\"fileName\":\"\(fileName)\",\"isFolder\":0}]"
-        // 第一步删进回收站（文件已不在目录视为已删，继续第二步清回收站残留）
-        do {
-            let r = try await signedPlainRequest(
-                "https://api.cloud.189.cn/batch/createBatchTask.action",
-                form: ["type": "DELETE", "taskInfos": infos])
-            if let taskId = r["taskId"] { await waitBatchTask(type: "DELETE", taskId: "\(taskId)") }
-        } catch {
-            // 目录核对文件已不在则不算失败；还在则抛错重试
-            if !(try await verifyDeleted(fileId: fileId, fileName: fileName, folderId: folderId)) {
-                throw error
-            }
-        }
-        guard try await verifyDeleted(fileId: fileId, fileName: fileName, folderId: folderId) else {
-            throw Cloud189Error.message("直删失败：文件仍在还原文件夹")
-        }
-        // 第二步逐文件永久删除回收站中这一份（不是清空整个回收站）
-        let r2 = try await signedPlainRequest(
-            "https://api.cloud.189.cn/batch/createBatchTask.action",
-            form: ["type": "CLEAR_RECYCLE", "taskInfos": infos])
-        if let code = (r2["res_code"] as? NSNumber)?.intValue, code != 0 {
-            throw Cloud189Error.message("直删失败：永久删除被拒 \(Self.serverDetail(r2))")
-        }
-        if let taskId = r2["taskId"] {
-            _ = await waitBatchTaskDone(type: "CLEAR_RECYCLE", taskId: "\(taskId)")
-        }
+    /// 删除完全按设置走（不再换集/播完/退出直删）：
+    /// 还原文件保留到设置「还原文件清理」的保留时长到期，过期清理时
+    /// 删进回收站；回收站再按设置「回收站清理」的间隔清空（默认关闭，
+    /// 只手动立即清空）。正在播的文件永不被过期清理删除。
+    /// 退出播放时调用：解除正在播保护，再跑一次按设置的清理
+    /// （只删真正过期的，刚播完的在保留期内不会动）。
+    func playbackEnded(fileId: String) async {
+        clearPlayingFileId(ifMatches: fileId)
+        _ = await runCleanupOnce()
     }
 
     /// 删还原文件进回收站并核对真删掉（不立即清回收站）。安卓走网页端 cookie 接口
@@ -437,11 +386,12 @@ actor Cloud189 {
     }
 
 
-    /// 过期清理（安卓 cleanupExpiredTempFiles 同款判定）：
-    /// 临时/还原目录全量扫描、不看文件名，按云盘文件时间（modifiedAt）逐文件算过期；
-    /// 保留期内不删，正在播的保留，删进回收站，删成功同步删秒传记录。
-    /// modifiedAt 解析不到时安卓视为过期；咱们为防字段口径误判误删，
-    /// 改用该文件秒传记录的最后播放时间兜底，无记录则保留不删。
+    /// 过期清理（按设置保留时长）：
+    /// 还原目录全量扫描、不看文件名，逐文件算过期；保留期内不删，
+    /// 正在播的永不删，过期删进回收站（不永久删除），删成功同步删秒传记录。
+    /// 过期基准取云盘文件时间（modifiedAt）与秒传记录最后播放时间的较晚者：
+    /// 复用播放会刷新最后播放时间，刚播过的文件不会因云盘时间旧被误删，
+    /// 保留期内复用不重复秒传。两者都拿不到时保留不删，防误判误删。
     func sweepRestoreFolder() async -> String {
         let minutes = RetentionPreference.minutes
         guard hasCredentials else { return "" }
@@ -459,14 +409,10 @@ actor Cloud189 {
             let records = RestoreRecordStore.all()
             var deleted = 0, failed = 0
             for (name, info) in files where info.id != currentPlayingFileId {
-                let expired: Bool
-                if let modifiedAt = info.modifiedAt {
-                    expired = modifiedAt <= cutoff
-                } else if let record = records.first(where: { $0.fileId == info.id }) {
-                    expired = record.lastUsedAt <= cutoff.timeIntervalSince1970
-                } else {
-                    expired = false
-                }
+                let record = records.first(where: { $0.fileId == info.id })
+                let lastUsed = record.map { Date(timeIntervalSince1970: $0.lastUsedAt) }
+                let basis = [info.modifiedAt, lastUsed].compactMap { $0 }.max()
+                let expired = basis.map { $0 <= cutoff } ?? false
                 guard expired else { continue }
                 do {
                     try await deleteRestored(fileId: info.id, fileName: name, folderId: folderId)

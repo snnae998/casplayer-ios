@@ -884,9 +884,10 @@ struct SeriesDetailView: View {
         // 点集弹出全屏播放器并强制横屏，退出回详情竖屏；详情不再内嵌播放器
         .fullScreenCover(isPresented: $showPlayer, onDismiss: {
             Orientation.portrait()
-            // 1.08：当前集播放期间保留，退出播放后直删，不留回收站。
+            // 删除按设置走：退出不删当前集，保留时长到期后删进回收站，
+            // 回收站按清理间隔清空；这里只解除正在播保护并跑一次过期清理。
             if let file = playingFile {
-                Task { await Cloud189.shared.deleteAfterPlayback(file) }
+                Task { await Cloud189.shared.playbackEnded(fileId: file.fileId) }
             }
             sleepTask?.cancel(); sleepTask = nil
             watchdogTask?.cancel(); watchdogTask = nil
@@ -2330,7 +2331,8 @@ struct SeriesDetailView: View {
             ProgressStore.clear(seriesKey: seriesKey, entryId: playingId)
             progressTick += 1
         }
-        // 1.08：播完连播时，play() 拿到下一集后直删上一集；无下一集走退出直删。
+        // 删除按设置走：播完连播不删上一集，无下一集退出也不删，
+        // 都等保留时长到期后由过期清理删进回收站。
         let enabled = UserDefaults.standard.object(forKey: "auto_next") as? Bool ?? true
         guard enabled, let next = adjacentEpisode(offset: 1) else {
             PlaybackDiagnostics.log("真播完，无下一集或连播关，关闭播放器")
@@ -2568,7 +2570,8 @@ struct SeriesDetailView: View {
             UIApplication.shared.open(url) { opened in
                 DispatchQueue.main.async {
                     if opened {
-                        // 外部播放期间保留当前集，避免拖进度直链被拒；过期清理兜底。
+                        // 外部播放文件同样按设置保留：保留时长到期才删进回收站，
+                        // 期间拖进度直链不会因文件被删被拒。
                         ProgressStore.saveLastPlayed(seriesKey: seriesKey, entry: ep)
                         selectedGroupId = targetGroup(for: ep).first?.id
                         progressTick += 1
@@ -2618,8 +2621,9 @@ struct SeriesDetailView: View {
             do { restored = try await Cloud189.shared.restoreAndPlayURL(cas) }
             catch let e as StageError { throw e }
             catch { throw StageError(stage: "天翼秒传还原", underlying: error) }
-            // 1.08：当前集保留不删，保证拖进度和大预加载；换集后删上一集。
-            let previousFile = playingFile
+            // 删除按设置走：当前集与上一集都不在换集时删，保留时长
+            // 到期后由过期清理删进回收站；保留期间拖进度/预加载不受影响，
+            // 回看上一集可直接复用不重复秒传。
             let record = ProgressStore.record(seriesKey: seriesKey, entryId: ep.id)
             startTime = resumeAt ?? ((record?.current ?? 0) > 10 ? (record?.current ?? 0) : 0)
             playURL = restored.url
@@ -2636,9 +2640,6 @@ struct SeriesDetailView: View {
             ProgressStore.saveLastPlayed(seriesKey: seriesKey, entry: ep)
             progressTick += 1
             showPlayer = true
-            if let previousFile, previousFile.fileId != restored.fileId {
-                Task { await Cloud189.shared.deleteAfterPlayback(previousFile) }
-            }
             lastAdvanceAt = Date()
             lastAdvanceCurrent = startTime
             startWatchdog()
@@ -3455,7 +3456,7 @@ struct RestoreCleanupView: View {
             } header: {
                 Text("保留时长")
             } footer: {
-                Text("删掉还原文件夹里超过保留时长的全部文件（不看文件名），保留期内的不删；删除会进入回收站。保留期内复用播放，不重复秒传、不重复扣天翼上传额度。iOS 无后台定时，打开 App、播放前、播放后或进设置时清理。")
+                Text("换集、播完、退出播放都不立即删除；删掉还原文件夹里超过保留时长没播的全部文件（不看文件名），保留期内的不删，正在播的永不删；删除会进入回收站，回收站再按「回收站清理」的间隔清空。保留期内复用播放，不重复秒传、不重复扣天翼上传额度。iOS 无后台定时，打开 App、播放前、播放后或进设置时清理。")
             }
             Section {
                 Button {
