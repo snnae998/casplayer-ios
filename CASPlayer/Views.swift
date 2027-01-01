@@ -1019,7 +1019,10 @@ struct CategoryCards: View {
                                     .background(.black.opacity(0.55), in: Capsule())
                                     .padding(8)
                             }
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14)
+                                .strokeBorder(.white.opacity(0.08)))
+                            .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
                         }
                         .buttonStyle(.plain)
                     }
@@ -1045,10 +1048,14 @@ struct PosterRow: View {
                                                          complete: complete)) {
                 HStack {
                     Text(title).font(.system(size: 18, weight: .semibold))
-                    Spacer()
                     if let count {
-                        Text("\(count)").font(.system(size: 14)).foregroundStyle(.secondary)
+                        Text("\(count)")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.12), in: Capsule())
                     }
+                    Spacer()
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
