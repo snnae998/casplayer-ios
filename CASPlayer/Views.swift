@@ -183,7 +183,7 @@ struct PosterCard: View {
                         .padding(5)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
             Text(item.title)
                 .font(.system(size: 13))
                 .lineLimit(2)
@@ -623,14 +623,51 @@ struct CatalogView: View {
         .task(id: state.authorized) {
             if state.authorized && items.isEmpty { await loadNext() }
         }
+        .onAppear {
+            if state.authorized && items.isEmpty && !loading {
+                Task { await loadNext() }
+            }
+        }
     }
 
     // MARK: Emby 式首页（作者应用同款结构，数据只用目录接口现有字段+本地记录）
 
     private static let homeCategories = ["国产剧", "欧美剧", "国漫", "日番", "华语电影", "欧美电影", "纪录片"]
 
+    /// 分类归组容错：接口标签可能带「集」后缀或别名（国产剧集/华语电影等），
+    /// 精确匹配会整行取不到。归一化后再分；标签全缺失时按大类兜底，
+    /// 保证首页永远有数据露，不因标签口径整页空白。
+    private func normalizedCategory(_ item: SeriesItem) -> String? {
+        guard let raw = item.categoryLabel?.trimmingCharacters(in: .whitespaces),
+              !raw.isEmpty else { return nil }
+        if Self.homeCategories.contains(raw) { return raw }
+        let t = raw.hasSuffix("集") ? String(raw.dropLast()) : raw
+        if Self.homeCategories.contains(t) { return t }
+        if t.contains("纪录") { return "纪录片" }
+        if t.contains("国漫") || t.contains("国产动漫") { return "国漫" }
+        if t.contains("日番") || t.contains("日漫") || t.contains("番剧") { return "日番" }
+        if t.contains("动漫") || t.contains("动画") { return "国漫" }
+        if t.contains("电影") {
+            return (t.contains("欧美") || t.contains("外国") || t.contains("海外"))
+                ? "欧美电影" : "华语电影"
+        }
+        if t.contains("欧美") || t.contains("美剧") || t.contains("英剧") { return "欧美剧" }
+        if t.contains("国产") || t.contains("华语") || t.contains("大陆") { return "国产剧" }
+        return nil
+    }
+
     private func items(in category: String) -> [SeriesItem] {
-        items.filter { $0.categoryLabel == category }
+        let matched = items.filter { normalizedCategory($0) == category }
+        if !matched.isEmpty { return matched }
+        // 标签口径完全对不上时大类兜底：电视剧→国产剧行、电影→华语电影行、
+        // 动漫→国漫行、纪录片→纪录片行，先保证有数据，再谈口径
+        switch category {
+        case "国产剧": return items.filter { $0.homeCategory == "电视剧" }
+        case "华语电影": return items.filter { $0.homeCategory == "电影" }
+        case "国漫": return items.filter { $0.homeCategory == "动漫" }
+        case "纪录片": return items.filter { $0.homeCategory == "纪录片" }
+        default: return []
+        }
     }
 
     /// 继续观看：本地进度记录关联已加载目录/收藏条目；条目还没拉到
@@ -791,7 +828,7 @@ struct HomeHero: View {
     private var heroHeight: CGFloat {
         let screen = UIScreen.main.bounds.height
         if hSizeClass == .regular { return min(680, max(560, screen * 0.62)) }
-        return min(700, max(540, screen * 0.72))
+        return min(640, max(500, screen * 0.66))
     }
 
     var body: some View {
@@ -802,11 +839,22 @@ struct HomeHero: View {
                         ZStack(alignment: .bottom) {
                             // 铺满整幅：有横版大图用大图，没有用海报，
                             // 两者都 scaledToFill 不变形
-                            CachedAsyncImage(url: backdrops[pair.element.id]
-                                                ?? pair.element.posterURL) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                Color.secondary.opacity(0.2)
+                            // 海报不裁主体：模糊铺满打底 + 原图完整居中，
+                            // 横版大图同理完整显示，不拉伸不变形
+                            ZStack {
+                                CachedAsyncImage(url: backdrops[pair.element.id]
+                                                    ?? pair.element.posterURL) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Color.secondary.opacity(0.2)
+                                }
+                                .blur(radius: 24)
+                                CachedAsyncImage(url: backdrops[pair.element.id]
+                                                    ?? pair.element.posterURL) { image in
+                                    image.resizable().scaledToFit()
+                                } placeholder: {
+                                    Color.clear
+                                }
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .clipped()
@@ -1065,11 +1113,11 @@ struct PosterRow: View {
             }
             .buttonStyle(.plain)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 12) {
+                LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(items) { item in
                         NavigationLink(destination: SeriesDetailView(item: item)) {
                             PosterCard(item: item)
-                                .frame(width: hSizeClass == .regular ? 136 : 108)
+                                .frame(width: hSizeClass == .regular ? 150 : 122)
                         }
                         .buttonStyle(.plain)
                     }
@@ -2425,7 +2473,7 @@ struct SeriesDetailView: View {
                 // 不依赖外层竖向滚动的 proxy（嵌套滚动下不保证命中横向）
                 ScrollViewReader { cardProxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: 12) {
+                        LazyHStack(alignment: .top, spacing: 14) {
                             ForEach(groups, id: \.first!.id) { group in
                                 episodeCard(group)
                                     .id(group.first!.id)
