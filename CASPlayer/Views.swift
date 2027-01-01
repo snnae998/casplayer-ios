@@ -564,7 +564,8 @@ struct CatalogView: View {
             Color.clear.frame(height: 0).scrollOffsetMarker
             if !state.authorized {
                 LoginPromptCard(state: state)
-                    .padding([.horizontal, .top])
+                    .padding(.horizontal)
+                    .padding(.top, 54)
             }
             if let errorText {
                 VStack(spacing: 10) {
@@ -603,6 +604,8 @@ struct CatalogView: View {
         .scrollTopBar("首页")
         .background(Color(uiColor: .systemBackground))
         .navigationTitle("首页")
+        .navigationBarHidden(true)
+        .ignoresSafeArea(edges: .top)
         .refreshable {
             items = []
             page = 1
@@ -774,62 +777,121 @@ struct CatalogView: View {
     }
 }
 
-/// 片名+年份·分类+评分（评分接口给了才露），指示点，5 秒自动翻页。
+/// 沉浸式大图轮播：贴边满宽、占屏高七成，片名/年份/简介压图，
+/// 底部渐变融入页面背景，指示点压在图底部。横版图走 TMDB 补图
+/// （填了 Key 才请求），没 Key 用竖版海报铺满兜底，scaledToFill
+/// 不拉伸变形，容器比例接近海报比例只轻裁两侧、不裁主体人脸。
 struct HomeHero: View {
     let items: [SeriesItem]
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @State private var index = 0
+    @State private var backdrops: [String: URL] = [:]
+    @State private var overviews: [String: String] = [:]
     private let timer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
 
+    private var heroHeight: CGFloat {
+        let screen = UIScreen.main.bounds.height
+        if hSizeClass == .regular { return min(680, max(560, screen * 0.62)) }
+        return min(700, max(540, screen * 0.72))
+    }
+
     var body: some View {
-        VStack(spacing: 10) {
+        ZStack(alignment: .bottom) {
             TabView(selection: $index) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { pair in
                     NavigationLink(destination: SeriesDetailView(item: pair.element)) {
                         ZStack(alignment: .bottom) {
-                            AdaptiveRemoteImage(url: pair.element.posterURL,
-                                                aspect: hSizeClass == .regular ? 16.0/9.0 : 4.0/4.6)
-                            LinearGradient(colors: [.clear, .black.opacity(0.72)],
-                                           startPoint: .center, endPoint: .bottom)
-                            VStack(spacing: 4) {
-                                Text(pair.element.title)
-                                    .font(.system(size: 24, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                Text(heroSubtitle(pair.element))
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(.white.opacity(0.85))
-                                    .lineLimit(1)
+                            // 铺满整幅：有横版大图用大图，没有用海报，
+                            // 两者都 scaledToFill 不变形
+                            CachedAsyncImage(url: backdrops[pair.element.id]
+                                                ?? pair.element.posterURL) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: {
+                                Color.secondary.opacity(0.2)
                             }
-                            .padding(.bottom, 16)
-                            .padding(.horizontal, 16)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                            // 顶部轻压暗保状态栏可读，底部渐变融入背景
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black.opacity(0.28), location: 0),
+                                    .init(color: .clear, location: 0.28),
+                                    .init(color: .clear, location: 0.52),
+                                    .init(color: .black.opacity(0.55), location: 0.78),
+                                    .init(color: Color(uiColor: .systemBackground),
+                                          location: 1.0),
+                                ],
+                                startPoint: .top, endPoint: .bottom)
+                            VStack(spacing: 6) {
+                                Text(pair.element.title)
+                                    .font(.system(size: 30, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                Text(heroSubtitle(pair.element))
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.92))
+                                    .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
+                                    .lineLimit(1)
+                                if let overview = overviews[pair.element.id],
+                                   !overview.isEmpty {
+                                    Text(overview)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.white.opacity(0.85))
+                                        .shadow(color: .black.opacity(0.45),
+                                                radius: 4, y: 1)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.center)
+                                }
+                            }
+                            .padding(.horizontal, 28)
+                            .padding(.bottom, 44)
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
                     }
                     .buttonStyle(.plain)
                     .tag(pair.offset)
-                    .padding(.horizontal, 16)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: hSizeClass == .regular ? 430 : 400)
             if items.count > 1 {
                 HStack(spacing: 6) {
                     ForEach(items.indices, id: \.self) { i in
-                        Circle()
-                            .fill(i == index ? Color.primary : Color.secondary.opacity(0.4))
-                            .frame(width: 6, height: 6)
+                        Capsule()
+                            .fill(i == index ? Color.primary
+                                             : Color.secondary.opacity(0.45))
+                            .frame(width: i == index ? 18 : 6, height: 6)
+                            .animation(.easeInOut(duration: 0.25), value: index)
                     }
                 }
+                .padding(.bottom, 18)
             }
         }
-        .padding(.top, 8)
+        .frame(height: heroHeight)
+        .clipped()
         .onReceive(timer) { _ in
             guard items.count > 1 else { return }
             withAnimation { index = (index + 1) % items.count }
         }
         .onChange(of: items.count) { count in
             if index >= count { index = 0 }
+        }
+        .task(id: items.map(\.id).joined(separator: ",")) {
+            await loadBackdrops()
+        }
+    }
+
+    /// 填了 TMDB Key 才逐部补横版大图与简介；没 Key 完全不请求，
+    /// 海报兜底。失败静默，不影响轮播。
+    private func loadBackdrops() async {
+        guard TMDB.apiKey != nil else { return }
+        for item in items where backdrops[item.id] == nil {
+            guard let tmdbId = item.tmdbId else { continue }
+            if let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: [],
+                                             mediaType: item.mediaType) {
+                if let url = extra.backdropURL { backdrops[item.id] = url }
+                if let text = extra.overview { overviews[item.id] = text }
+            }
         }
     }
 
