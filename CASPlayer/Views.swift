@@ -627,7 +627,7 @@ struct CatalogView: View {
 
     // MARK: Emby 式首页（作者应用同款结构，数据只用目录接口现有字段+本地记录）
 
-    private static let homeCategories = ["电视剧", "电影", "动漫", "纪录片"]
+    private static let homeCategories = ["电视剧", "电影"]
 
     private func items(in category: String) -> [SeriesItem] {
         items.filter { $0.homeCategory == category }
