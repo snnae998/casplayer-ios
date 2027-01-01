@@ -627,10 +627,10 @@ struct CatalogView: View {
 
     // MARK: Emby 式首页（作者应用同款结构，数据只用目录接口现有字段+本地记录）
 
-    private static let homeCategories = ["电视剧", "电影"]
+    private static let homeCategories = ["国产剧", "欧美剧", "国漫", "日番", "华语电影", "欧美电影", "纪录片"]
 
     private func items(in category: String) -> [SeriesItem] {
-        items.filter { $0.homeCategory == category }
+        items.filter { $0.categoryLabel == category }
     }
 
     /// 继续观看：本地进度记录关联已加载目录/收藏条目；条目还没拉到
@@ -650,25 +650,24 @@ struct CatalogView: View {
     private var homeSections: some View {
         VStack(alignment: .leading, spacing: 22) {
             HomeHero(items: Array(items.prefix(8)))
+            CategoryCards(categories: Self.homeCategories.map { cat in
+                let list = items(in: cat)
+                return (name: cat, count: list.count,
+                        items: list, complete: !hasMore)
+            })
             if !continueEntries.isEmpty {
                 ContinueRow(entries: continueEntries)
             }
-            CategoryCards(categories: Self.homeCategories.compactMap { cat in
-                let list = items(in: cat)
-                return list.isEmpty ? nil
-                    : (name: cat, cover: list[0], count: hasMore ? nil : list.count,
-                       items: list, complete: !hasMore)
-            })
             // 最近更新：目录接口默认顺序前列（接口没给上架时间字段，
             // 排序口径以服务端默认顺序为准，不冒充入库时间）
             PosterRow(title: "最近更新", items: Array(items.prefix(20)),
-                      count: hasMore ? nil : items.count,
+                      count: items.count,
                       allItems: items, complete: !hasMore)
             ForEach(Self.homeCategories, id: \.self) { cat in
                 let list = items(in: cat)
                 if !list.isEmpty {
                     PosterRow(title: cat, items: Array(list.prefix(20)),
-                              count: hasMore ? nil : list.count,
+                              count: list.count,
                               allItems: list, complete: !hasMore)
                 }
             }
@@ -977,11 +976,24 @@ struct ContinueRow: View {
     }
 }
 
-/// 我的媒体分类卡：横卡封面取该分类目录首条海报，数量拉全才露。
+/// 我的媒体分类卡：七类固定封面（用户提供的图，图上自带分类字，
+/// 卡上不再叠标题），数量叠右下角，点进对应分类网格。
 struct CategoryCards: View {
-    let categories: [(name: String, cover: SeriesItem, count: Int?,
+    let categories: [(name: String, count: Int,
                       items: [SeriesItem], complete: Bool)]
     @Environment(\.horizontalSizeClass) private var hSizeClass
+
+    private func coverName(_ name: String) -> String {
+        switch name {
+        case "国产剧": return "cover-guoju"
+        case "欧美剧": return "cover-oumeiju"
+        case "国漫", "日番": return "cover-dongman"
+        case "华语电影": return "cover-guochandianying"
+        case "欧美电影": return "cover-oumeidianying"
+        case "纪录片": return "cover-jilupian"
+        default: return "cover-guoju"
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -994,14 +1006,20 @@ struct CategoryCards: View {
                         NavigationLink(destination: CategoryGridView(title: cat.name,
                                                                      items: cat.items,
                                                                      complete: cat.complete)) {
-                            VStack(spacing: 6) {
-                                AdaptiveRemoteImage(url: cat.cover.posterURL, aspect: 16.0/9.0)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                Text(cat.count.map { "\(cat.name) \($0)" } ?? cat.name)
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(.primary)
+                            ZStack(alignment: .bottomTrailing) {
+                                Image(coverName(cat.name))
+                                    .resizable().scaledToFill()
+                                    .frame(width: hSizeClass == .regular ? 300 : 230,
+                                           height: hSizeClass == .regular ? 169 : 129)
+                                    .clipped()
+                                Text("\(cat.count)")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(.black.opacity(0.55), in: Capsule())
+                                    .padding(8)
                             }
-                            .frame(width: hSizeClass == .regular ? 260 : 200)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
                     }
