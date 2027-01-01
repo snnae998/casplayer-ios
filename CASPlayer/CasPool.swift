@@ -73,6 +73,22 @@ struct SeriesItem: Identifiable, Hashable, Codable {
     /// "movie" / "tv"：详情接口靠它区分同 tmdb_id 的电影与剧集
     /// （安卓 seriesDetail(tmdbId, mediaType, season) 实证），缺失为 nil。
     var mediaType: String? = nil
+    /// 目录接口分类标签（category_label，如国产剧/国漫/华语电影/纪录片）；
+    /// 首页分类行靠它分组，接口没给为 nil（旧收藏解码同样为 nil）。
+    var categoryLabel: String? = nil
+    /// 目录接口评分（vote_average/score/rating，接口给了才有）；首页轮播展示。
+    var score: Double? = nil
+
+    /// 首页大分类：分类标签归组，标签缺失时按 media_type 兜底。
+    var homeCategory: String {
+        switch categoryLabel {
+        case "国产剧", "欧美剧", "电视剧": return "电视剧"
+        case "国漫", "日番", "动漫": return "动漫"
+        case "华语电影", "欧美电影", "电影": return "电影"
+        case "纪录片": return "纪录片"
+        default: return mediaType == "movie" ? "电影" : "电视剧"
+        }
+    }
 }
 
 struct EpisodeEntry: Identifiable, Hashable {
@@ -693,12 +709,17 @@ actor CasPool {
                 parts.append("\(c) 集")
             }
             if let cat = str(d, ["category_label"]) { parts.append(cat) }
-            return SeriesItem(id: rawId, tmdbId: tmdb, title: title, posterURL: poster,
+            var item = SeriesItem(id: rawId, tmdbId: tmdb, title: title, posterURL: poster,
                               subtitle: parts.joined(separator: " · "),
                               episodeCount: int(d, ["episodes_with_source", "episode_count", "total_episodes"]),
                               year: str(d, ["year"]) ?? int(d, ["year"]).map(String.init),
                               inPool: inPool, episodesWithSource: withSource,
                               mediaType: mediaType)
+            item.categoryLabel = str(d, ["category_label", "category"])
+            item.score = (d["vote_average"] as? NSNumber)?.doubleValue
+                ?? (d["score"] as? NSNumber)?.doubleValue
+                ?? str(d, ["rating"]).flatMap(Double.init)
+            return item
         }
         // rawCount/rawIds 是过滤前的条目：整页为空即到末页；rawIds 供上层
         // 做重复页检测（page 参数不被认/末页钳制时每页返回同一页）

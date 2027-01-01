@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import AVKit
 import UIKit
 
@@ -577,38 +578,10 @@ struct CatalogView: View {
                 }
                 .padding()
             }
-            LazyVGrid(columns: columns, spacing: 16) {
-                ForEach(items) { item in
-                    NavigationLink(destination: SeriesDetailView(item: item)) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            AdaptiveRemoteImage(url: item.posterURL, aspect: 2.0/3.0)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            Text(item.title)
-                                .font(.system(size: 13))
-                                .lineLimit(2)
-                                .foregroundStyle(.primary)
-                            if !item.subtitle.isEmpty {
-                                Text(item.subtitle)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .onAppear {
-                        // 边滑边加载：滑到距底部约 3 行就续拉下一页，
-                        // 不等滑到最后一项才开始等
-                        if hasMore, !searching, !loading,
-                           let idx = items.firstIndex(of: item),
-                           idx >= items.count - 9 {
-                            Task { await loadNext() }
-                        }
-                    }
-                }
+            if !items.isEmpty {
+                homeSections
+                    .padLimitedWidth(1024)
             }
-            .padding()
-            .padLimitedWidth(1024)
             if loading {
                 VStack(spacing: 8) {
                     ProgressView()
@@ -648,6 +621,66 @@ struct CatalogView: View {
             if state.authorized && items.isEmpty { await loadNext() }
         }
     }
+
+    // MARK: Emby 式首页（作者应用同款结构，数据只用目录接口现有字段+本地记录）
+
+    private static let homeCategories = ["电视剧", "电影", "动漫", "纪录片"]
+
+    private func items(in category: String) -> [SeriesItem] {
+        items.filter { $0.homeCategory == category }
+    }
+
+    /// 继续观看：本地进度记录关联已加载目录/收藏条目；条目还没拉到
+    /// 的先不露（没海报没片名不做假卡），后续分页拉到自动补上。
+    private var continueEntries: [(item: SeriesItem, record: ProgressStore.Record,
+                                   last: ProgressStore.LastPlayed?)] {
+        let pool = items + FavoritesStore.all()
+        return ProgressStore.allLatest().compactMap { entry in
+            guard let item = pool.first(where: {
+                ($0.tmdbId.map(String.init) ?? $0.id) == entry.seriesKey
+            }) else { return nil }
+            return (item, entry.record, ProgressStore.lastPlayed(seriesKey: entry.seriesKey))
+        }
+    }
+
+    @ViewBuilder
+    private var homeSections: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            HomeHero(items: Array(items.prefix(8)))
+            if !continueEntries.isEmpty {
+                ContinueRow(entries: continueEntries)
+            }
+            CategoryCards(categories: Self.homeCategories.compactMap { cat in
+                let list = items(in: cat)
+                return list.isEmpty ? nil
+                    : (name: cat, cover: list[0], count: hasMore ? nil : list.count,
+                       items: list, complete: !hasMore)
+            })
+            // 最近更新：目录接口默认顺序前列（接口没给上架时间字段，
+            // 排序口径以服务端默认顺序为准，不冒充入库时间）
+            PosterRow(title: "最近更新", items: Array(items.prefix(20)),
+                      count: hasMore ? nil : items.count,
+                      allItems: items, complete: !hasMore)
+            ForEach(Self.homeCategories, id: \.self) { cat in
+                let list = items(in: cat)
+                if !list.isEmpty {
+                    PosterRow(title: cat, items: Array(list.prefix(20)),
+                              count: hasMore ? nil : list.count,
+                              allItems: list, complete: !hasMore)
+                }
+            }
+            // 边滑边加载哨兵：滑到首页底部续拉下一页，行与计数随之补全
+            Color.clear.frame(height: 1)
+                .onAppear {
+                    if hasMore, !loading { Task { await loadNext() } }
+                }
+        }
+        .padding(.bottom, 8)
+    }
+
+// MARK: 首页组件（Emby 式：轮播/继续观看/我的媒体/分类行）
+
+/// 顶部大图轮播：目录前列条目，海报不裁主体（模糊底+完整海报），
 
     /// 底部对账：已加载 + 过滤无源 = 已见原始条目；与 total 的差额明示
     private var reconcileText: String {
@@ -740,6 +773,261 @@ struct CatalogView: View {
         }
     }
 }
+
+/// 片名+年份·分类+评分（评分接口给了才露），指示点，5 秒自动翻页。
+struct HomeHero: View {
+    let items: [SeriesItem]
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+    @State private var index = 0
+    private let timer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        VStack(spacing: 10) {
+            TabView(selection: $index) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { pair in
+                    NavigationLink(destination: SeriesDetailView(item: pair.element)) {
+                        ZStack(alignment: .bottom) {
+                            AdaptiveRemoteImage(url: pair.element.posterURL,
+                                                aspect: hSizeClass == .regular ? 16.0/9.0 : 4.0/4.6)
+                            LinearGradient(colors: [.clear, .black.opacity(0.72)],
+                                           startPoint: .center, endPoint: .bottom)
+                            VStack(spacing: 4) {
+                                Text(pair.element.title)
+                                    .font(.system(size: 24, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Text(heroSubtitle(pair.element))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .lineLimit(1)
+                            }
+                            .padding(.bottom, 16)
+                            .padding(.horizontal, 16)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                    }
+                    .buttonStyle(.plain)
+                    .tag(pair.offset)
+                    .padding(.horizontal, 16)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(height: hSizeClass == .regular ? 430 : 400)
+            if items.count > 1 {
+                HStack(spacing: 6) {
+                    ForEach(items.indices, id: \.self) { i in
+                        Circle()
+                            .fill(i == index ? Color.primary : Color.secondary.opacity(0.4))
+                            .frame(width: 6, height: 6)
+                    }
+                }
+            }
+        }
+        .padding(.top, 8)
+        .onReceive(timer) { _ in
+            guard items.count > 1 else { return }
+            withAnimation { index = (index + 1) % items.count }
+        }
+        .onChange(of: items.count) { count in
+            if index >= count { index = 0 }
+        }
+    }
+
+    private func heroSubtitle(_ item: SeriesItem) -> String {
+        var parts: [String] = []
+        if let year = item.year { parts.append(year) }
+        parts.append(item.categoryLabel ?? item.homeCategory)
+        if let score = item.score, score > 0 {
+            parts.append(String(format: "TMDB %.1f", score))
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// 继续观看横卡：本地进度，剩余时间+季集+进度条，点进详情续播。
+struct ContinueRow: View {
+    let entries: [(item: SeriesItem, record: ProgressStore.Record,
+                   last: ProgressStore.LastPlayed?)]
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("继续观看")
+                .font(.system(size: 18, weight: .semibold))
+                .padding(.horizontal, 16)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(entries, id: \.item.id) { entry in
+                        NavigationLink(destination: SeriesDetailView(item: entry.item)) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ZStack(alignment: .bottomLeading) {
+                                    AdaptiveRemoteImage(url: entry.item.posterURL, aspect: 16.0/9.0)
+                                    LinearGradient(colors: [.clear, .black.opacity(0.65)],
+                                                   startPoint: .center, endPoint: .bottom)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.item.title)
+                                            .font(.system(size: 14, weight: .medium))
+                                            .foregroundStyle(.white).lineLimit(1)
+                                        Text(continueSubtitle(entry))
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                                    }
+                                    .padding(10)
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                ProgressView(value: progress(entry.record))
+                                    .tint(.orange)
+                            }
+                            .frame(width: hSizeClass == .regular ? 300 : 240)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private func progress(_ record: ProgressStore.Record) -> Double {
+        guard record.total > 0 else { return 0 }
+        return min(max(record.current / record.total, 0), 1)
+    }
+
+    private func continueSubtitle(_ entry: (item: SeriesItem, record: ProgressStore.Record,
+                                            last: ProgressStore.LastPlayed?)) -> String {
+        var parts: [String] = []
+        let remain = max(entry.record.total - entry.record.current, 0)
+        parts.append("剩 \(formatDuration(remain))")
+        if let season = entry.last?.season, let episode = entry.last?.episode {
+            parts.append("S\(season) E\(episode)")
+        }
+        let days = Calendar.current.dateComponents([.day], from: entry.record.updatedAt,
+                                                   to: Date()).day ?? 0
+        if days > 0 { parts.append("\(days)天前") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func formatDuration(_ seconds: TimeInterval) -> String {
+        let total = Int(seconds)
+        return total >= 3600
+            ? String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+            : String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+/// 我的媒体分类卡：横卡封面取该分类目录首条海报，数量拉全才露。
+struct CategoryCards: View {
+    let categories: [(name: String, cover: SeriesItem, count: Int?,
+                      items: [SeriesItem], complete: Bool)]
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("我的媒体")
+                .font(.system(size: 18, weight: .semibold))
+                .padding(.horizontal, 16)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(categories, id: \.name) { cat in
+                        NavigationLink(destination: CategoryGridView(title: cat.name,
+                                                                     items: cat.items,
+                                                                     complete: cat.complete)) {
+                            VStack(spacing: 6) {
+                                AdaptiveRemoteImage(url: cat.cover.posterURL, aspect: 16.0/9.0)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                Text(cat.count.map { "\(cat.name) \($0)" } ?? cat.name)
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.primary)
+                            }
+                            .frame(width: hSizeClass == .regular ? 260 : 200)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+}
+
+/// 分类海报行：标题+数量（拉全才露）+横向海报卡，点标题进全量网格。
+struct PosterRow: View {
+    let title: String
+    let items: [SeriesItem]
+    let count: Int?
+    let allItems: [SeriesItem]
+    let complete: Bool
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            NavigationLink(destination: CategoryGridView(title: title, items: allItems,
+                                                         complete: complete)) {
+                HStack {
+                    Text(title).font(.system(size: 18, weight: .semibold))
+                    Spacer()
+                    if let count {
+                        Text("\(count)").font(.system(size: 14)).foregroundStyle(.secondary)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 16)
+            }
+            .buttonStyle(.plain)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(items) { item in
+                        NavigationLink(destination: SeriesDetailView(item: item)) {
+                            PosterCard(item: item)
+                                .frame(width: hSizeClass == .regular ? 136 : 108)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+}
+
+/// 分类全量网格：首页已加载条目按分类过滤；还没拉全时明示，
+/// 回首页继续下滑加载后重新进入即补全。
+struct CategoryGridView: View {
+    let title: String
+    let items: [SeriesItem]
+    let complete: Bool
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: hSizeClass == .regular ? 136 : 104), spacing: 12)]
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 16) {
+                ForEach(items) { item in
+                    NavigationLink(destination: SeriesDetailView(item: item)) {
+                        PosterCard(item: item)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding()
+            .padLimitedWidth(1024)
+            if !complete {
+                Text("已加载 \(items.count) 部，目录还在继续加载，回首页下滑可加载更多")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .padding(.bottom)
+            }
+        }
+        .background(Color(uiColor: .systemBackground))
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 
 // MARK: 剧集详情与播放
 
@@ -2854,6 +3142,18 @@ enum ProgressStore {
             return Record(entryId: id, current: v[0], total: v[1],
                           updatedAt: Date(timeIntervalSince1970: v[2]))
         }.max { $0.updatedAt < $1.updatedAt }
+    }
+    /// 首页继续观看：扫全部 progress_ 记录，每部取最近一条，按更新时间倒序。
+    static func allLatest() -> [(seriesKey: String, record: Record)] {
+        let defaults = UserDefaults.standard
+        var out: [(String, Record)] = []
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("progress_") {
+            let seriesKey = String(key.dropFirst("progress_".count))
+            if let record = latest(seriesKey: seriesKey) {
+                out.append((seriesKey, record))
+            }
+        }
+        return out.sorted { $0.1.updatedAt > $1.1.updatedAt }
     }
 }
 
