@@ -667,28 +667,58 @@ struct CatalogView: View {
         let f = min(abs(heroDragX) / w, 1)
         if heroDragX == 0 { return i == heroIndex ? 1 : 0 }
         let neighbor = heroDragX < 0 ? heroIndex + 1 : heroIndex - 1
-        if i == heroIndex { return 1 - Double(f) * 0.85 }
-        if i == neighbor { return Double(f) * 0.85 }
+        if i == heroIndex { return 1 - Double(f) }
+        if i == neighbor { return Double(f) }
         return 0
     }
 
+    /// 与 HomeHero 同公式的轮播高度：模糊底与锐图层同几何对齐
+    private var heroHeightForBG: CGFloat {
+        let screen = UIScreen.main.bounds.height
+        if hSizeClass == .regular { return min(640, max(540, screen * 0.58)) }
+        return min(600, max(480, screen * 0.62))
+    }
+
     private var heroBlurBackground: some View {
-        ZStack {
-            currentBackground
-            ForEach(Array(heroURLs.enumerated()), id: \.offset) { pair in
-                if let url = pair.element {
-                    CachedAsyncImage(url: url) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: { Color.clear }
-                    .blur(radius: 55)
-                    .scaleEffect(1.25)
-                    .opacity(heroBGOpacity(pair.offset))
+        // home13 接缝根因修复：旧模糊底整屏 scaledToFill+放大1.25，
+        // 与锐图层（bleed 框）裁切/位置不同，且整层叠 0.66 系统底
+        // 罩而锐图没有，底边亮度与像素双错位露边。改模糊图与
+        // 锐图同框同位（宽+8、高+72、顶溢出72），系统底罩改
+        // 纵向渐变：顶部0、到轮播底边才达全值并向下保持，
+        // 锐图渐隐处与底图同像素、亮度连续过渡。
+        GeometryReader { geo in
+            let bleedH = heroHeightForBG + 72
+            let fadeEnd = min(max(heroHeightForBG / max(geo.size.height, 1), 0.3), 0.9)
+            ZStack(alignment: .top) {
+                currentBackground
+                ForEach(Array(heroURLs.enumerated()), id: \.offset) { pair in
+                    if let url = pair.element {
+                        CachedAsyncImage(url: url) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: { Color.clear }
+                        .frame(width: geo.size.width + 8, height: bleedH)
+                        .clipped()
+                        .blur(radius: 55)
+                        .opacity(heroBGOpacity(pair.offset))
+                        .offset(y: -72)
+                    }
                 }
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(uiColor: .systemBackground).opacity(0),
+                              location: 0),
+                        .init(color: Color(uiColor: .systemBackground)
+                                .opacity(catalogColorScheme == .dark ? 0.52 : 0.66),
+                              location: fadeEnd),
+                        .init(color: Color(uiColor: .systemBackground)
+                                .opacity(catalogColorScheme == .dark ? 0.52 : 0.66),
+                              location: 1)
+                    ],
+                    startPoint: .top, endPoint: .bottom)
             }
-            Color(uiColor: .systemBackground)
-                .opacity(catalogColorScheme == .dark ? 0.52 : 0.66)
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
-        .clipped()
     }
 
     // MARK: Emby 式首页（作者应用同款结构，数据只用目录接口现有字段+本地记录）
@@ -742,20 +772,20 @@ struct CatalogView: View {
         VStack(alignment: .leading, spacing: 0) {
             if !continueEntries.isEmpty {
                 ContinueRow(entries: continueEntries, state: state)
-                    .padding(.top, 12)
+                    .padding(.top, 10)
             }
             CategoryCards(categories: Self.homeCategories.map { cat in
                 let list = items(in: cat)
                 return (name: cat, count: list.count,
                         items: list, complete: catalogComplete)
             })
-            .padding(.top, 12)
+            .padding(.top, 10)
             // 最近更新：目录接口默认顺序前列（接口没给上架时间字段，
             // 排序口径以服务端默认顺序为准，不冒充入库时间）
             PosterRow(title: "最近更新", items: Array(items.prefix(20)),
                       count: items.count,
                       allItems: items, complete: catalogComplete)
-                .padding(.top, 12)
+                .padding(.top, 10)
             // 七类行全显示：还没加载到的类先露标题与数量，
             // 随分页加载补齐，不整行消失
             ForEach(Self.homeCategories, id: \.self) { cat in
@@ -763,7 +793,7 @@ struct CatalogView: View {
                 PosterRow(title: cat, items: Array(list.prefix(20)),
                           count: list.count,
                           allItems: list, complete: catalogComplete)
-                    .padding(.top, 12)
+                    .padding(.top, 10)
             }
             ForEach(Self.extraCategories, id: \.self) { cat in
                 let list = items(in: cat)
@@ -771,12 +801,12 @@ struct CatalogView: View {
                     PosterRow(title: cat, items: Array(list.prefix(20)),
                               count: list.count,
                               allItems: list, complete: catalogComplete)
-                        .padding(.top, 12)
+                        .padding(.top, 10)
                 }
             }
             // Sen 式底部统计胶囊：全量总数，拉全前占位不跳数
             HomeStatsCapsules(items: items, complete: true)
-                .padding(.top, 12)
+                .padding(.top, 10)
             // 边滑边加载哨兵：滑到首页底部续拉下一页，行与计数随之补全
             Color.clear.frame(height: 1)
                 .onAppear {
@@ -1034,8 +1064,8 @@ struct HomeHero: View {
         let f = min(abs(dragX) / w, 1)
         if dragX == 0 { return i == index ? 1 : 0 }
         let neighbor = dragX < 0 ? index + 1 : index - 1
-        if i == index { return 1 - Double(f) * 0.85 }
-        if i == neighbor { return Double(f) * 0.85 }
+        if i == index { return 1 - Double(f) }
+        if i == neighbor { return Double(f) }
         return 0
     }
 
@@ -1247,9 +1277,10 @@ struct HomeHero: View {
             LinearGradient(
                 stops: [
                     .init(color: .white, location: 0),
-                    .init(color: .white, location: 0.50),
-                    .init(color: .white.opacity(0.62), location: 0.70),
-                    .init(color: .white.opacity(0.28), location: 0.86),
+                    .init(color: .white, location: 0.38),
+                    .init(color: .white.opacity(0.68), location: 0.58),
+                    .init(color: .white.opacity(0.34), location: 0.78),
+                    .init(color: .white.opacity(0.10), location: 0.92),
                     .init(color: .clear, location: 1.0),
                 ],
                 startPoint: .top, endPoint: .bottom)
@@ -1339,7 +1370,7 @@ struct ContinueRow: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             NavigationLink(destination: RecordsView(state: state)) {
                 HStack {
                     Text("继续观看")
@@ -1437,7 +1468,7 @@ struct CategoryCards: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("我的媒体")
                 .font(.system(size: 18, weight: .semibold))
                 .padding(.horizontal, 16)
@@ -1455,7 +1486,7 @@ struct CategoryCards: View {
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14)
                                 .strokeBorder(.white.opacity(0.08)))
-                            .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
+                            .shadow(color: .black.opacity(0.16), radius: 5, y: 2)
                         }
                         .buttonStyle(.plain)
                     }
@@ -1476,7 +1507,7 @@ struct PosterRow: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             NavigationLink(destination: CategoryGridView(title: title, items: allItems,
                                                          complete: complete)) {
                 HStack {
@@ -1538,7 +1569,6 @@ struct HomeStatsCapsules: View {
         }
         .frame(maxWidth: .infinity, alignment: .center)
         .padding(.horizontal, 16)
-        .padding(.top, 4)
     }
 
     private func capsule(_ label: String, _ value: Int,
@@ -1612,10 +1642,10 @@ struct PosterBackgroundView: View {
         LinearGradient(
             stops: [
                 .init(color: .white, location: 0),
-                .init(color: .white, location: 0.42),
-                .init(color: .white.opacity(0.68), location: 0.66),
-                .init(color: .white.opacity(0.34), location: 0.84),
-                .init(color: .white.opacity(0.10), location: 0.95),
+                .init(color: .white, location: 0.34),
+                .init(color: .white.opacity(0.68), location: 0.56),
+                .init(color: .white.opacity(0.34), location: 0.76),
+                .init(color: .white.opacity(0.10), location: 0.91),
                 .init(color: .clear, location: 1.0)
             ],
             startPoint: .top, endPoint: .bottom
@@ -1623,7 +1653,7 @@ struct PosterBackgroundView: View {
     }
 
     var body: some View {
-        let height = imageHeight + 36
+        let height = imageHeight + 110
         Group {
             if let backdropImage {
                 Image(uiImage: backdropImage)
@@ -2351,10 +2381,22 @@ struct SeriesDetailView: View {
                     } placeholder: { Color.clear }
                 }
             }
-            .blur(radius: 55)
-            .scaleEffect(1.25)
-            Color(uiColor: .systemBackground)
-                .opacity(colorScheme == .dark ? 0.48 : 0.60)
+            .blur(radius: 42)
+            .scaleEffect(1.15)
+            // 系统底罩改纵向渐变（home13）：顶部不压暗、向下
+            // 渐达全值，头图渐隐区亮度连续，不再整层平罩露界
+            LinearGradient(
+                stops: [
+                    .init(color: Color(uiColor: .systemBackground).opacity(0),
+                          location: 0),
+                    .init(color: Color(uiColor: .systemBackground)
+                            .opacity(colorScheme == .dark ? 0.48 : 0.60),
+                          location: 0.62),
+                    .init(color: Color(uiColor: .systemBackground)
+                            .opacity(colorScheme == .dark ? 0.48 : 0.60),
+                          location: 1)
+                ],
+                startPoint: .top, endPoint: .bottom)
         }
         .clipped()
     }
