@@ -620,11 +620,11 @@ struct CatalogView: View {
         }
         .scrollTopBar("首页")
         .background((heroTint ?? Color(uiColor: .systemBackground))
-            .ignoresSafeArea(edges: .top))
-        // 底色由滑动插值逐帧驱动，不再叠加动画延迟
+            .ignoresSafeArea(edges: [.top, .leading, .trailing]))
+        // 底色与轮播遮罩终点共用同一过渡色（home10 同步过渡）
         .navigationTitle("首页")
         .navigationBarHidden(true)
-        .ignoresSafeArea(edges: .top)
+        .ignoresSafeArea(edges: [.top, .leading, .trailing])
         .refreshable {
             items = []
             page = 1
@@ -880,6 +880,12 @@ struct HomeHero: View {
     @State private var fractional: Double = 0
     /// 手动拖动量（像素）：跟手改变相邻两层透明度
     @State private var dragX: CGFloat = 0
+    /// 切换全程唯一的过渡色（home10）：固定遮罩终点、轮播
+    /// 背景、下方区块底色（经 pageTint）三处共用同一颜色值。
+    /// 拖动时逐帧插值并同步 pageTint，松手/自动切换时与
+    /// 海报透明度在同一动画事务里过渡，交界两侧永远同色，
+    /// 不再出现上半粉色氛围、下半灰色的横边。
+    @State private var displayTint: Color? = nil
     @State private var navItem: SeriesItem?
     @State private var backdrops: [String: URL] = [:]
     @State private var overviews: [String: String] = [:]
@@ -894,8 +900,18 @@ struct HomeHero: View {
     }
 
     private var current: SeriesItem? {
-        items.indices.contains(dotIndex) ? items[dotIndex] : items.first
+        items.indices.contains(index) ? items[index] : items.first
     }
+
+    /// 当前实际显示的过渡色：遮罩终点与下方底色同源
+    private var activeTint: Color { displayTint ?? tintColor }
+
+    /// 海报层全幅尺寸：宽高各溢出安全区余量，底边对齐
+    /// 轮播底边、向上向左右溢出，顶与左右贴满屏幕无缝
+    /// （home10：只 ignoresSafeArea 在 ScrollView 内不够，
+    /// 内容仍被安全区内缩，必须显式溢出铺满）。
+    private var bleedWidth: CGFloat { UIScreen.main.bounds.width + 8 }
+    private var bleedHeight: CGFloat { heroHeight + 72 }
 
     /// 当前轮播图氛围底色（Sen 式）：平均色向白/黑大幅混合成
     /// 不透明浅/深底，整页跟随，渐变融进此色无硬边。
@@ -921,6 +937,34 @@ struct HomeHero: View {
 
     private func tintUIColor(for item: SeriesItem) -> UIColor {
         UIColor(tint(for: item))
+    }
+
+    /// 两页氛围色按进度插值（拖动逐帧用）
+    private func blendedTint(from a: SeriesItem, to b: SeriesItem,
+                             progress: CGFloat) -> Color {
+        let t = min(max(progress, 0), 1)
+        if t == 0 { return tint(for: a) }
+        if t == 1 { return tint(for: b) }
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        tintUIColor(for: a).getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        tintUIColor(for: b).getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        return Color(red: Double(r1 + (r2 - r1) * t),
+                     green: Double(g1 + (g2 - g1) * t),
+                     blue: Double(b1 + (b2 - b1) * t))
+    }
+
+    /// 切页唯一入口：海报透明度、遮罩终点色、下方底色
+    /// 在同一动画事务内同步过渡（home10 消横边核心）。
+    private func goTo(_ next: Int) {
+        guard items.indices.contains(next) else { return }
+        fractional = Double(next)
+        withAnimation(.easeInOut(duration: 0.55)) {
+            index = next
+            dragX = 0
+            displayTint = tint(for: items[next])
+            pageTint = tint(for: items[next])
+        }
     }
 
     /// 按连续页位置在相邻两页氛围色间插值：滑动到哪、
@@ -949,9 +993,9 @@ struct HomeHero: View {
             + "|\(overviews.count)|\(tints.count)|\(colorScheme)"
     }
 
-    /// 圆点当前页：按连续位置就近取整，滑动过半即切换
+    /// 圆点当前页：与 index 同步，不单独取整造成错位
     private var dotIndex: Int {
-        min(max(Int(fractional.rounded()), 0), max(items.count - 1, 0))
+        min(max(index, 0), max(items.count - 1, 0))
     }
 
     /// 文字压在浅/深氛围底上：浅底深字、深底白字（Sen 浅底深字）
@@ -987,7 +1031,8 @@ struct HomeHero: View {
                         .allowsHitTesting(pair.offset == index)
                 }
             }
-            .frame(height: heroHeight)
+            .frame(width: bleedWidth, height: bleedHeight)
+            .ignoresSafeArea(.all)
             // 固定渐变遮罩锁死海报层之上（home9 消底边）：
             // 不随页走，最后 15% 纯页面底色，高度多 2pt 向下
             // 溢出盖住交界防亚像素缝；终点色与下方区域背景
@@ -997,13 +1042,14 @@ struct HomeHero: View {
                     .init(color: .black.opacity(0.28), location: 0),
                     .init(color: .clear, location: 0.24),
                     .init(color: .clear, location: 0.45),
-                    .init(color: tintColor.opacity(0.55), location: 0.70),
-                    .init(color: tintColor, location: 0.85),
-                    .init(color: tintColor, location: 1.0),
+                    .init(color: activeTint.opacity(0.55), location: 0.72),
+                    .init(color: activeTint, location: 0.86),
+                    .init(color: activeTint, location: 1.0),
                 ],
                 startPoint: .top, endPoint: .bottom)
-                .frame(height: heroHeight + 2)
-                .offset(y: 1)
+                .frame(width: bleedWidth, height: bleedHeight + 2)
+                .offset(y: 2)
+                .ignoresSafeArea(.all)
                 .allowsHitTesting(false)
             Color.clear
             .contentShape(Rectangle())
@@ -1014,6 +1060,20 @@ struct HomeHero: View {
                 DragGesture(minimumDistance: 24)
                     .onChanged { value in
                         dragX = value.translation.width
+                        // 拖动逐帧同步过渡色：遮罩终点与下方
+                        // 底色同一颜色值跟手插值，无横边
+                        let w = max(UIScreen.main.bounds.width, 1)
+                        let neighbor = value.translation.width < 0
+                            ? index + 1 : index - 1
+                        if items.indices.contains(index),
+                           items.indices.contains(neighbor) {
+                            let f = min(abs(value.translation.width) / w, 1)
+                            let c = blendedTint(from: items[index],
+                                                to: items[neighbor],
+                                                progress: f)
+                            displayTint = c
+                            pageTint = c
+                        }
                     }
                     .onEnded { value in
                         let w = max(UIScreen.main.bounds.width, 1)
@@ -1023,13 +1083,9 @@ struct HomeHero: View {
                         } else if value.translation.width > w * 0.18 {
                             next = max(index - 1, 0)
                         }
-                        withAnimation(.easeInOut(duration: 0.55)) {
-                            index = next
-                            dragX = 0
-                        }
+                        goTo(next)
                     }
             )
-            .animation(.easeInOut(duration: 0.55), value: index)
             if let item = current {
             VStack(spacing: 7) {
                 Text(item.title)
@@ -1102,7 +1158,8 @@ struct HomeHero: View {
                 .padding(.horizontal, 16)
                 Spacer()
             }
-            .padding(.top, 54)
+            // 顶部溢出 72 后胶囊仍落在原屏幕位置
+            .padding(.top, 126)
 
             // 圆点照 Sen：白色，当前页实心白且更大，其余半透明白
             // （脱壳包实证其用 UIPageControl 并设两种 tint 色；
@@ -1125,29 +1182,40 @@ struct HomeHero: View {
                 .padding(.bottom, 18)
             }
         }
-        .frame(height: heroHeight)
-        .background(tintColor)
-        .animation(.easeInOut(duration: 0.55), value: index)
-        .ignoresSafeArea(edges: .top)
+        // 底边对齐：海报/遮罩向上溢出铺满顶部，文字圆点
+        // 位置以轮播底边为准不变
+        .frame(maxWidth: .infinity, height: heroHeight, alignment: .bottom)
+        .background(activeTint)
+        .ignoresSafeArea(edges: [.top, .leading, .trailing])
         .onReceive(timer) { _ in
-            guard items.count > 1 else { return }
-            withAnimation(.easeInOut(duration: 0.55)) {
-                index = (index + 1) % items.count
-            }
+            guard items.count > 1, dragX == 0 else { return }
+            goTo((index + 1) % items.count)
         }
         .onChange(of: items.count) { count in
-            if index >= count { index = 0 }
+            if index >= count { goTo(0) }
         }
-        .onChange(of: index) { newValue in
-            fractional = Double(newValue)
-            withAnimation(.easeInOut(duration: 0.55)) {
-                pageTint = tintColor
+        .onChange(of: colorScheme) { _ in
+            if let item = current {
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    displayTint = tint(for: item)
+                    pageTint = tint(for: item)
+                }
             }
         }
-        .onAppear { pageTint = interpolatedTint }
+        .onAppear {
+            displayTint = tintColor
+            pageTint = tintColor
+        }
         .task(id: items.map(\.id).joined(separator: ",")) {
             await loadBackdrops()
             await loadTints()
+            // 氛围色后到：同步到当前页颜色，遮罩与底色一起变
+            if dragX == 0, let item = current {
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    displayTint = tint(for: item)
+                    pageTint = tint(for: item)
+                }
+            }
         }
     }
 
@@ -1160,8 +1228,7 @@ struct HomeHero: View {
             // + overlay scaledToFill，海报/横版图都铺满裁切，
             // 不再 scaledToFit 居中露两侧氛围色边带。
             Color.clear
-                .frame(maxWidth: .infinity)
-                .frame(height: heroHeight)
+                .frame(width: bleedWidth, height: bleedHeight)
                 .overlay {
                     CachedAsyncImage(url: backdrops[item.id] ?? item.posterURL) { image in
                         image.resizable().scaledToFill()
@@ -1182,9 +1249,9 @@ struct HomeHero: View {
                         ],
                         startPoint: .top, endPoint: .bottom))
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: heroHeight)
+        .frame(width: bleedWidth, height: bleedHeight)
         .clipped()
+        .ignoresSafeArea(.all)
     }
 
     /// 填了 TMDB Key 才逐部补横版大图与简介；没 Key 不请求，海报兜底。
