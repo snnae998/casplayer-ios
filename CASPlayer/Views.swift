@@ -580,6 +580,14 @@ struct CatalogView: View {
     /// 唯一背景色状态（home10 方案）：轮播渐变终点与
     /// 页面背景引用同一变量，切换同动画事务同步过渡
     @State private var currentBackground: Color = Color(uiColor: .systemBackground)
+    /// Sen 式炫彩背景（home12）：整页背景是当前轮播图的模糊版，
+    /// 海报下沿用遮罩渐隐融进模糊底，像素同源无色差接缝；
+    /// 不靠取色实色底（Sen 脱壳包无取色符号，有 colorfulBg/
+    /// BlurCoverView/DetailMaskView/reverseMask）。
+    @State private var heroIndex = 0
+    @State private var heroDragX: CGFloat = 0
+    @State private var heroURLs: [URL?] = []
+    @Environment(\.colorScheme) private var catalogColorScheme
     /// 后台全量拉取进行中（防重入）：数字按全量总数显示
     @State private var loadingAll = false
     /// 全量拉取已结束（成功或兜底）：数字必须显示，不再无限占位
@@ -621,7 +629,7 @@ struct CatalogView: View {
           }
         }
         .scrollTopBar("首页")
-        .background(currentBackground.ignoresSafeArea(.all))
+        .background(heroBlurBackground.ignoresSafeArea(.all))
         // 底色与轮播遮罩终点共用同一过渡色（home10 同步过渡）
         .navigationTitle("首页")
         .navigationBarHidden(true)
@@ -650,6 +658,37 @@ struct CatalogView: View {
                 Task { await loadAllRemaining() }
             }
         }
+    }
+
+    /// 模糊背景层透明度：与轮播图层同一公式同一状态，
+    /// 切换/拖动全程同步，海报渐隐处与底图同像素连续。
+    private func heroBGOpacity(_ i: Int) -> Double {
+        let w = max(UIScreen.main.bounds.width, 1)
+        let f = min(abs(heroDragX) / w, 1)
+        if heroDragX == 0 { return i == heroIndex ? 1 : 0 }
+        let neighbor = heroDragX < 0 ? heroIndex + 1 : heroIndex - 1
+        if i == heroIndex { return 1 - Double(f) * 0.85 }
+        if i == neighbor { return Double(f) * 0.85 }
+        return 0
+    }
+
+    private var heroBlurBackground: some View {
+        ZStack {
+            currentBackground
+            ForEach(Array(heroURLs.enumerated()), id: \.offset) { pair in
+                if let url = pair.element {
+                    CachedAsyncImage(url: url) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: { Color.clear }
+                    .blur(radius: 55)
+                    .scaleEffect(1.25)
+                    .opacity(heroBGOpacity(pair.offset))
+                }
+            }
+            Color(uiColor: .systemBackground)
+                .opacity(catalogColorScheme == .dark ? 0.52 : 0.66)
+        }
+        .clipped()
     }
 
     // MARK: Emby 式首页（作者应用同款结构，数据只用目录接口现有字段+本地记录）
@@ -687,7 +726,7 @@ struct CatalogView: View {
     @ViewBuilder
     private var homeSections: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HomeHero(items: Array(items.prefix(8)), currentBackground: $currentBackground)
+            HomeHero(items: Array(items.prefix(8)), currentBackground: $currentBackground, index: $heroIndex, dragX: $heroDragX, reportedURLs: $heroURLs)
             belowHeroSections
         }
         .padding(.bottom, 8)
@@ -744,9 +783,9 @@ struct CatalogView: View {
                     if hasMore, !loading { Task { await loadNext() } }
                 }
         }
-        // 背景只有一份：单一 currentBackground 承接轮播
-        // 遮罩终点，轮播以下不再叠第二层渐变底。
-        .background(currentBackground)
+        // 背景只有一份模糊底（home12）：轮播以下透明，
+        // 模糊氛围直接延续，不叠实色底造成交界。
+        .background(Color.clear)
     }
 
 // MARK: 首页组件（Emby 式：轮播/继续观看/我的媒体/分类行）
@@ -855,14 +894,14 @@ struct HomeHero: View {
     /// 页面底色回报给首页：整页跟随轮播氛围色（Sen 式）
     /// 唯一背景色来源：渐变终点与页面背景同一变量
     @Binding var currentBackground: Color
+    @Binding var index: Int
+    @Binding var dragX: CGFloat
+    @Binding var reportedURLs: [URL?]
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.colorScheme) private var colorScheme
-    @State private var index = 0
     /// 滑动中的连续页位置（0…n-1 小数）：底色按此在相邻
     /// 两页氛围色之间逐帧插值，切换全程无缝（home7）
     @State private var fractional: Double = 0
-    /// 手动拖动量（像素）：跟手改变相邻两层透明度
-    @State private var dragX: CGFloat = 0
     @State private var navItem: SeriesItem?
     @State private var backdrops: [String: URL] = [:]
     @State private var overviews: [String: String] = [:]
@@ -1020,25 +1059,9 @@ struct HomeHero: View {
             }
             .frame(width: bleedWidth, height: bleedHeight)
             .ignoresSafeArea(.all)
-            // 固定渐变遮罩锁死海报层之上（home9 消底边）：
-            // 不随页走，最后 15% 纯页面底色，高度多 2pt 向下
-            // 溢出盖住交界防亚像素缝；终点色与下方区域背景
-            // 同一 currentBackground，严格同色无界线。
-            // 共用唯一渐变遮罩（home11 结构）：双海报只图片
-            // 交叉淡入，遮罩只有一份不随页淡入，终点引用
-            // 同一 currentBackground，背景只有一份。
-            LinearGradient(
-                stops: [
-                    .init(color: currentBackground.opacity(0), location: 0),
-                    .init(color: currentBackground.opacity(0), location: 0.28),
-                    .init(color: currentBackground.opacity(0.25), location: 0.48),
-                    .init(color: currentBackground.opacity(0.75), location: 0.72),
-                    .init(color: currentBackground, location: 1.0),
-                ],
-                startPoint: .top, endPoint: .bottom)
-                .frame(width: bleedWidth, height: bleedHeight)
-                .ignoresSafeArea(.all)
-                .allowsHitTesting(false)
+            // home12 Sen 式遮罩渐隐：不再叠实色渐变罩，
+            // 海报图层本身用 alpha 遮罩向下渐隐，露出整页
+            // 模糊底（同一张图），交界像素同源无边可露。
             Color.clear
             .contentShape(Rectangle())
             .onTapGesture {
@@ -1192,7 +1215,9 @@ struct HomeHero: View {
             }
         }
         .task(id: items.map(\.id).joined(separator: ",")) {
+            reportedURLs = items.map { backdrops[$0.id] ?? $0.posterURL }
             await loadBackdrops()
+            reportedURLs = items.map { backdrops[$0.id] ?? $0.posterURL }
             await loadTints()
         }
     }
@@ -1218,6 +1243,18 @@ struct HomeHero: View {
         }
         .frame(width: bleedWidth, height: bleedHeight)
         .clipped()
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .white, location: 0),
+                    .init(color: .white, location: 0.50),
+                    .init(color: .white.opacity(0.62), location: 0.70),
+                    .init(color: .white.opacity(0.28), location: 0.86),
+                    .init(color: .clear, location: 1.0),
+                ],
+                startPoint: .top, endPoint: .bottom)
+            .frame(width: bleedWidth, height: bleedHeight)
+        )
         .ignoresSafeArea(.all)
     }
 
@@ -1568,26 +1605,17 @@ struct PosterBackgroundView: View {
     let imageHeight: CGFloat
     let background: Color
 
-    private var scrim: LinearGradient {
-        LinearGradient(
-            stops: [
-                .init(color: background.opacity(0), location: 0),
-                .init(color: background.opacity(0), location: 0.28),
-                .init(color: background.opacity(0.25), location: 0.48),
-                .init(color: background.opacity(0.75), location: 0.72),
-                .init(color: background, location: 1.0)
-            ],
-            startPoint: .top, endPoint: .bottom
-        )
-    }
-
+    /// Sen 式遮罩渐隐（home12）：清晰图下半 alpha 渐隐，
+    /// 露出整页模糊底（同一张图），人物下半参与渐隐，
+    /// 不叠实色 scrim，像素同源无分界。
     private var fadeMask: LinearGradient {
         LinearGradient(
             stops: [
                 .init(color: .white, location: 0),
-                .init(color: .white, location: 0.28),
-                .init(color: .white.opacity(0.75), location: 0.48),
-                .init(color: .white.opacity(0.25), location: 0.72),
+                .init(color: .white, location: 0.42),
+                .init(color: .white.opacity(0.68), location: 0.66),
+                .init(color: .white.opacity(0.34), location: 0.84),
+                .init(color: .white.opacity(0.10), location: 0.95),
                 .init(color: .clear, location: 1.0)
             ],
             startPoint: .top, endPoint: .bottom
@@ -1596,33 +1624,21 @@ struct PosterBackgroundView: View {
 
     var body: some View {
         let height = imageHeight + 36
-        ZStack(alignment: .top) {
-            CachedAsyncImage(url: posterURL) { image in
-                image.resizable().scaledToFill()
-            } placeholder: { Color.secondary.opacity(0.2) }
-            .frame(width: width, height: height)
-            .blur(radius: 22)
-            .clipped()
-            .overlay(background.opacity(0.22))
-
-            Group {
-                if let backdropImage {
-                    Image(uiImage: backdropImage)
-                        .resizable().scaledToFit()
-                        .frame(width: contentWidth, alignment: .top)
-                        .transition(.opacity)
-                } else {
-                    CachedAsyncImage(url: posterURL) { image in
-                        image.resizable().scaledToFit()
-                    } placeholder: { Color.clear }
+        Group {
+            if let backdropImage {
+                Image(uiImage: backdropImage)
+                    .resizable().scaledToFit()
                     .frame(width: contentWidth, alignment: .top)
-                }
+                    .transition(.opacity)
+            } else {
+                CachedAsyncImage(url: posterURL) { image in
+                    image.resizable().scaledToFit()
+                } placeholder: { Color.clear }
+                .frame(width: contentWidth, alignment: .top)
             }
-            .mask(fadeMask)
         }
-        .frame(width: width, height: height)
-        .mask(fadeMask)
-        .overlay(scrim.frame(width: width, height: height))
+        .frame(width: width, height: height, alignment: .top)
+        .mask(fadeMask.frame(width: width, height: height))
         .animation(.easeInOut(duration: 0.35), value: imageHeight)
     }
 }
@@ -2316,8 +2332,31 @@ struct SeriesDetailView: View {
             }
             .frame(width: width)
         }
-        .background(pageGradient(windowWidth: width, windowHeight: height).ignoresSafeArea())
+        .background(detailBlurBackground.ignoresSafeArea(.all))
         .ignoresSafeArea(edges: .top)
+    }
+
+    /// 整页模糊底（home12 Sen 炫彩背景式）：同一张海报/
+    /// 背景图放大模糊铺满整页，叠系统底色保可读性；
+    /// 头图遮罩渐隐融进此底，无实色渐变分界。
+    private var detailBlurBackground: some View {
+        ZStack {
+            detailBackground
+            Group {
+                if let img = backdropImage ?? posterImage {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else {
+                    CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: { Color.clear }
+                }
+            }
+            .blur(radius: 55)
+            .scaleEffect(1.25)
+            Color(uiColor: .systemBackground)
+                .opacity(colorScheme == .dark ? 0.48 : 0.60)
+        }
+        .clipped()
     }
 
     /// 整页底色：海报主色淡化渐变（浅色粉/暖淡色、深色深色版），
