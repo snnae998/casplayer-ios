@@ -2363,42 +2363,46 @@ struct SeriesDetailView: View {
             }
             .frame(width: width)
         }
-        .background(detailBlurBackground.ignoresSafeArea(.all))
+        .background(detailBlurBackground(width: width, height: height).ignoresSafeArea(.all))
         .ignoresSafeArea(edges: .top)
     }
 
-    /// 整页模糊底（home12 Sen 炫彩背景式）：同一张海报/
-    /// 背景图放大模糊铺满整页，叠系统底色保可读性；
-    /// 头图遮罩渐隐融进此底，无实色渐变分界。
-    private var detailBlurBackground: some View {
-        ZStack {
+    /// 整页模糊底（home13 与首页同结构）：同一张图同宽同位
+    /// 模糊铺底，头图遮罩渐隐露出此底，像素同源融合；
+    /// 系统底罩纵向渐变顶部0、到头图渐隐终点达全值。
+    private func detailBlurBackground(width: CGFloat, height: CGFloat) -> some View {
+        let contentWidth = min(width, 760)
+        let fadeEnd = min(max((backdropImageHeight(width: contentWidth) + 110)
+                              / max(height, 1), 0.45), 0.9)
+        return ZStack(alignment: .top) {
             detailBackground
             Group {
                 if let img = backdropImage ?? posterImage {
-                    Image(uiImage: img).resizable().scaledToFill()
+                    Image(uiImage: img).resizable().scaledToFit()
+                        .frame(width: contentWidth, alignment: .top)
                 } else {
                     CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
-                        image.resizable().scaledToFill()
+                        image.resizable().scaledToFit()
                     } placeholder: { Color.clear }
+                    .frame(width: contentWidth, alignment: .top)
                 }
             }
+            .frame(width: width, height: height, alignment: .top)
             .blur(radius: 42)
-            .scaleEffect(1.15)
-            // 系统底罩改纵向渐变（home13）：顶部不压暗、向下
-            // 渐达全值，头图渐隐区亮度连续，不再整层平罩露界
             LinearGradient(
                 stops: [
                     .init(color: Color(uiColor: .systemBackground).opacity(0),
                           location: 0),
                     .init(color: Color(uiColor: .systemBackground)
                             .opacity(colorScheme == .dark ? 0.48 : 0.60),
-                          location: 0.62),
+                          location: fadeEnd),
                     .init(color: Color(uiColor: .systemBackground)
                             .opacity(colorScheme == .dark ? 0.48 : 0.60),
                           location: 1)
                 ],
                 startPoint: .top, endPoint: .bottom)
         }
+        .frame(width: width, height: height)
         .clipped()
     }
 
