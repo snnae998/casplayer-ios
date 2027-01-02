@@ -1184,7 +1184,8 @@ struct HomeHero: View {
         }
         // 底边对齐：海报/遮罩向上溢出铺满顶部，文字圆点
         // 位置以轮播底边为准不变
-        .frame(maxWidth: .infinity, height: heroHeight, alignment: .bottom)
+        .frame(height: heroHeight, alignment: .bottom)
+        .frame(maxWidth: .infinity)
         .background(activeTint)
         .ignoresSafeArea(edges: [.top, .leading, .trailing])
         .onReceive(timer) { _ in
