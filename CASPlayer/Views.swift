@@ -772,20 +772,20 @@ struct CatalogView: View {
         VStack(alignment: .leading, spacing: 0) {
             if !continueEntries.isEmpty {
                 ContinueRow(entries: continueEntries, state: state)
-                    .padding(.top, 10)
+                    .padding(.top, 8)
             }
             CategoryCards(categories: Self.homeCategories.map { cat in
                 let list = items(in: cat)
                 return (name: cat, count: list.count,
                         items: list, complete: catalogComplete)
             })
-            .padding(.top, 10)
+            .padding(.top, 8)
             // 最近更新：目录接口默认顺序前列（接口没给上架时间字段，
             // 排序口径以服务端默认顺序为准，不冒充入库时间）
             PosterRow(title: "最近更新", items: Array(items.prefix(20)),
                       count: items.count,
                       allItems: items, complete: catalogComplete)
-                .padding(.top, 10)
+                .padding(.top, 8)
             // 七类行全显示：还没加载到的类先露标题与数量，
             // 随分页加载补齐，不整行消失
             ForEach(Self.homeCategories, id: \.self) { cat in
@@ -793,7 +793,7 @@ struct CatalogView: View {
                 PosterRow(title: cat, items: Array(list.prefix(20)),
                           count: list.count,
                           allItems: list, complete: catalogComplete)
-                    .padding(.top, 10)
+                    .padding(.top, 8)
             }
             ForEach(Self.extraCategories, id: \.self) { cat in
                 let list = items(in: cat)
@@ -801,12 +801,12 @@ struct CatalogView: View {
                     PosterRow(title: cat, items: Array(list.prefix(20)),
                               count: list.count,
                               allItems: list, complete: catalogComplete)
-                        .padding(.top, 10)
+                        .padding(.top, 8)
                 }
             }
             // Sen 式底部统计胶囊：全量总数，拉全前占位不跳数
             HomeStatsCapsules(items: items, complete: true)
-                .padding(.top, 10)
+                .padding(.top, 8)
             // 边滑边加载哨兵：滑到首页底部续拉下一页，行与计数随之补全
             Color.clear.frame(height: 1)
                 .onAppear {
@@ -1469,7 +1469,7 @@ struct CategoryCards: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("我的媒体")
                 .font(.system(size: 18, weight: .semibold))
                 .padding(.horizontal, 16)
@@ -1494,6 +1494,9 @@ struct CategoryCards: View {
                 }
                 .padding(.horizontal, 16)
             }
+            // 钉死高度：横向 ScrollView 在纵向滚动父级里高度未约束
+            // 会撑高，标题到卡片、卡片到下一区块出现大空白（截图实证）
+            .frame(height: hSizeClass == .regular ? 135 : 99)
         }
     }
 }
@@ -1508,7 +1511,7 @@ struct PosterRow: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             NavigationLink(destination: CategoryGridView(title: title, items: allItems,
                                                          complete: complete)) {
                 HStack {
