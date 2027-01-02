@@ -2407,6 +2407,9 @@ struct SeriesDetailView: View {
     /// 模糊铺底，头图遮罩渐隐露出此底，像素同源融合；
     /// 系统底罩纵向渐变顶部0、到头图渐隐终点达全值。
     private func detailBlurBackground(width: CGFloat, height: CGFloat) -> some View {
+        // 背景加高铺满：geo 高度只到安全区，固定帧居中时底部露白块；
+        // 加高 300 居中溢出，顶底都盖满，下滑到底氛围底不断。
+        let height = height + 300
         let contentWidth = min(width, 760)
         let fadeEnd = min(max((backdropImageHeight(width: contentWidth) + 95)
                               / max(height, 1), 0.45), 0.9)
