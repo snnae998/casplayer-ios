@@ -878,6 +878,8 @@ struct HomeHero: View {
     /// 滑动中的连续页位置（0…n-1 小数）：底色按此在相邻
     /// 两页氛围色之间逐帧插值，切换全程无缝（home7）
     @State private var fractional: Double = 0
+    /// 手动拖动量（像素）：跟手改变相邻两层透明度
+    @State private var dragX: CGFloat = 0
     @State private var navItem: SeriesItem?
     @State private var backdrops: [String: URL] = [:]
     @State private var overviews: [String: String] = [:]
@@ -962,15 +964,44 @@ struct HomeHero: View {
         ZStack(alignment: .bottom) {
             // 自有分页器（UIKit paging）：逐帧回报连续页位置，
             // 底色随滑动插值过渡，切换无缝；点按进详情。
-            TabView(selection: $index) {
+            // 层叠背景交叉淡入淡出（用户认可方案）：海报绝对
+            // 重叠只动 opacity，固定渐变遮罩在 heroPage 内随
+            // 层淡入但位置不动；双缓冲预加载相邻层常驻。
+            ZStack {
                 ForEach(Array(items.enumerated()), id: \.element.id) { pair in
                     heroPage(pair.element)
-                        .tag(pair.offset)
-                        .onTapGesture { navItem = pair.element }
+                        .opacity(layerOpacity(pair.offset))
+                        .scaleEffect(pair.offset == index ? 1.0 : 1.02)
+                        .offset(x: pair.offset == index ? dragX * 0.06 : 0)
+                        .zIndex(pair.offset == index ? 2 : 1)
+                        .allowsHitTesting(pair.offset == index)
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(height: heroHeight)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if let item = current { navItem = item }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 24)
+                    .onChanged { value in
+                        dragX = value.translation.width
+                    }
+                    .onEnded { value in
+                        let w = max(UIScreen.main.bounds.width, 1)
+                        var next = index
+                        if value.translation.width < -w * 0.18 {
+                            next = min(index + 1, items.count - 1)
+                        } else if value.translation.width > w * 0.18 {
+                            next = max(index - 1, 0)
+                        }
+                        withAnimation(.easeInOut(duration: 0.55)) {
+                            index = next
+                            dragX = 0
+                        }
+                    }
+            )
+            .animation(.easeInOut(duration: 0.55), value: index)
             NavigationLink(
                 destination: Group {
                     if let navItem { SeriesDetailView(item: navItem) }
@@ -1045,7 +1076,9 @@ struct HomeHero: View {
         .ignoresSafeArea(edges: .top)
         .onReceive(timer) { _ in
             guard items.count > 1 else { return }
-            index = (index + 1) % items.count
+            withAnimation(.easeInOut(duration: 0.55)) {
+                index = (index + 1) % items.count
+            }
         }
         .onChange(of: items.count) { count in
             if index >= count { index = 0 }
