@@ -1459,7 +1459,8 @@ struct CategoryCards: View {
         switch name {
         case "国产剧": return "cover-guoju"
         case "欧美剧": return "cover-oumeiju"
-        case "国漫", "日番": return "cover-dongman"
+        case "国漫": return "cover-dongman"
+        case "日番": return "cover-riban"
         case "华语电影": return "cover-guochandianying"
         case "欧美电影": return "cover-oumeidianying"
         case "纪录片": return "cover-jilupian"
