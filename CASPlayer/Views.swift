@@ -580,6 +580,9 @@ struct CatalogView: View {
     @State private var heroTint: Color? = nil
     /// 后台全量拉取进行中（防重入）：数字按全量总数显示
     @State private var loadingAll = false
+    /// 全量拉取已结束（成功或兜底）：数字必须显示，不再无限占位
+    @State private var catalogSettled = false
+    private var catalogComplete: Bool { !hasMore || catalogSettled }
 
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: hSizeClass == .regular ? 136 : 104), spacing: 12)]
@@ -634,6 +637,7 @@ struct CatalogView: View {
             seenRawIds = []
             lastPageSignature = nil
             noFreshPages = 0
+            catalogSettled = false
             await loadNext()
             Task { await loadAllRemaining() }
         }
@@ -703,35 +707,35 @@ struct CatalogView: View {
             CategoryCards(categories: Self.homeCategories.map { cat in
                 let list = items(in: cat)
                 return (name: cat, count: list.count,
-                        items: list, complete: !hasMore)
+                        items: list, complete: catalogComplete)
             })
             .padding(.top, 22)
             // 最近更新：目录接口默认顺序前列（接口没给上架时间字段，
             // 排序口径以服务端默认顺序为准，不冒充入库时间）
             PosterRow(title: "最近更新", items: Array(items.prefix(20)),
-                      count: hasMore ? nil : items.count,
-                      allItems: items, complete: !hasMore)
+                      count: catalogComplete ? items.count : nil,
+                      allItems: items, complete: catalogComplete)
                 .padding(.top, 22)
             // 七类行全显示：还没加载到的类先露标题与数量，
             // 随分页加载补齐，不整行消失
             ForEach(Self.homeCategories, id: \.self) { cat in
                 let list = items(in: cat)
                 PosterRow(title: cat, items: Array(list.prefix(20)),
-                          count: hasMore ? nil : list.count,
-                          allItems: list, complete: !hasMore)
+                          count: catalogComplete ? list.count : nil,
+                          allItems: list, complete: catalogComplete)
                     .padding(.top, 22)
             }
             ForEach(Self.extraCategories, id: \.self) { cat in
                 let list = items(in: cat)
                 if !list.isEmpty {
                     PosterRow(title: cat, items: Array(list.prefix(20)),
-                              count: hasMore ? nil : list.count,
-                              allItems: list, complete: !hasMore)
+                              count: catalogComplete ? list.count : nil,
+                              allItems: list, complete: catalogComplete)
                         .padding(.top, 22)
                 }
             }
             // Sen 式底部统计胶囊：全量总数，拉全前占位不跳数
-            HomeStatsCapsules(items: items, complete: !hasMore)
+            HomeStatsCapsules(items: items, complete: catalogComplete)
                 .padding(.top, 22)
             // 边滑边加载哨兵：滑到首页底部续拉下一页，行与计数随之补全
             Color.clear.frame(height: 1)
@@ -830,16 +834,19 @@ struct CatalogView: View {
         guard state.authorized, !loadingAll else { return }
         loadingAll = true
         defer { loadingAll = false }
+        var stalls = 0
         while hasMore {
             let before = page
             await loadNext()
-            if errorText != nil { break }
-            if page == before {
-                // 正在加载或被取消重试中：稍等再续，不空转
-                try? await Task.sleep(nanoseconds: 600_000_000)
-                if page == before && !loading { break }
-            }
+            if page != before { stalls = 0; continue }
+            // 没推进：可能在加载/取消重试/出错。等一等再试，
+            // 多次仍不动才兜底结束，绝不无限占位藏数字。
+            stalls += 1
+            if stalls >= 8 { break }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if errorText != nil { errorText = nil }
         }
+        if !items.isEmpty { catalogSettled = true }
     }
 
     private func search() async {
@@ -955,16 +962,14 @@ struct HomeHero: View {
         ZStack(alignment: .bottom) {
             // 自有分页器（UIKit paging）：逐帧回报连续页位置，
             // 底色随滑动插值过渡，切换无缝；点按进详情。
-            GeometryReader { geo in
-                HeroPager(items: items, width: geo.size.width,
-                          height: heroHeight, index: $index,
-                          fractional: $fractional,
-                          contentVersion: heroContentVersion) { item in
-                    heroPage(item)
-                } onTap: { item in
-                    navItem = item
+            TabView(selection: $index) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { pair in
+                    heroPage(pair.element)
+                        .tag(pair.offset)
+                        .onTapGesture { navItem = pair.element }
                 }
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(height: heroHeight)
             NavigationLink(
                 destination: Group {
@@ -1029,11 +1034,13 @@ struct HomeHero: View {
                                        value: dotIndex)
                     }
                 }
+                .frame(maxWidth: .infinity)
                 .padding(.bottom, 14)
             }
         }
         .frame(height: heroHeight)
         .background(interpolatedTint)
+        .animation(.easeInOut(duration: 0.45), value: index)
         .clipped()
         .ignoresSafeArea(edges: .top)
         .onReceive(timer) { _ in
@@ -1043,7 +1050,12 @@ struct HomeHero: View {
         .onChange(of: items.count) { count in
             if index >= count { index = 0 }
         }
-        .onChange(of: fractional) { _ in pageTint = interpolatedTint }
+        .onChange(of: index) { newValue in
+            fractional = Double(newValue)
+            withAnimation(.easeInOut(duration: 0.45)) {
+                pageTint = interpolatedTint
+            }
+        }
         .onAppear { pageTint = interpolatedTint }
         .task(id: items.map(\.id).joined(separator: ",")) {
             await loadBackdrops()
@@ -1149,129 +1161,6 @@ struct HomeHero: View {
                 + Text(tail.isEmpty ? "" : " · \(tail)")
         }
         return Text(tail)
-    }
-}
-
-/// 自有横向分页器：UIKit paging scrollView 逐帧回报连续
-/// 页位置，首页底色据此在相邻两页间插值，切换无缝。
-/// 页内容仍是 SwiftUI（UIHostingController 承载），点按回调。
-struct HeroPager<Content: View>: UIViewRepresentable {
-    let items: [SeriesItem]
-    let width: CGFloat
-    let height: CGFloat
-    @Binding var index: Int
-    @Binding var fractional: Double
-    let contentVersion: String
-    let content: (SeriesItem) -> Content
-    let onTap: (SeriesItem) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
-
-    func makeUIView(context: Context) -> UIScrollView {
-        let scroll = UIScrollView()
-        scroll.isPagingEnabled = true
-        scroll.showsHorizontalScrollIndicator = false
-        scroll.showsVerticalScrollIndicator = false
-        scroll.bounces = true
-        scroll.alwaysBounceVertical = false
-        scroll.delegate = context.coordinator
-        scroll.backgroundColor = .clear
-        context.coordinator.scrollView = scroll
-        return scroll
-    }
-
-    func updateUIView(_ scroll: UIScrollView, context: Context) {
-        let coord = context.coordinator
-        coord.parent = self
-        guard width > 0, height > 0 else { return }
-        // 页数或内容版本变化时重建/刷新页
-        if coord.hosts.count != items.count
-            || coord.version != contentVersion {
-            coord.version = contentVersion
-            coord.rebuild(in: scroll)
-        }
-        coord.layout(in: scroll)
-        // 外部改 index（自动翻页）时滚动过去；用户滑动中不抢
-        if !scroll.isDragging, !scroll.isDecelerating {
-            let target = CGFloat(index) * width
-            if abs(scroll.contentOffset.x - target) > 1 {
-                scroll.setContentOffset(CGPoint(x: target, y: 0),
-                                        animated: true)
-            }
-        }
-    }
-
-    final class Coordinator: NSObject, UIScrollViewDelegate {
-        var parent: HeroPager
-        weak var scrollView: UIScrollView?
-        var hosts: [UIHostingController<Content>] = []
-        var version = ""
-        private var lastWidth: CGFloat = 0
-
-        init(parent: HeroPager) { self.parent = parent }
-
-        func rebuild(in scroll: UIScrollView) {
-            for host in hosts { host.view.removeFromSuperview() }
-            hosts = parent.items.enumerated().map { pair in
-                let host = UIHostingController(
-                    rootView: parent.content(pair.element))
-                host.view.backgroundColor = .clear
-                host.view.tag = pair.offset
-                let tap = UITapGestureRecognizer(
-                    target: self, action: #selector(pageTapped(_:)))
-                host.view.addGestureRecognizer(tap)
-                scroll.addSubview(host.view)
-                return host
-            }
-        }
-
-        func layout(in scroll: UIScrollView) {
-            let w = parent.width, h = parent.height
-            scroll.contentSize = CGSize(
-                width: w * CGFloat(max(parent.items.count, 1)), height: h)
-            for (i, host) in hosts.enumerated() {
-                host.view.frame = CGRect(x: CGFloat(i) * w, y: 0,
-                                         width: w, height: h)
-            }
-            // 宽度变化（旋转/iPad 分屏）后对齐当前页
-            if lastWidth != 0, lastWidth != w, !scroll.isDragging {
-                scroll.contentOffset = CGPoint(
-                    x: CGFloat(parent.index) * w, y: 0)
-            }
-            lastWidth = w
-        }
-
-        @objc private func pageTapped(_ gesture: UITapGestureRecognizer) {
-            guard let tag = gesture.view?.tag,
-                  parent.items.indices.contains(tag) else { return }
-            parent.onTap(parent.items[tag])
-        }
-
-        func scrollViewDidScroll(_ scroll: UIScrollView) {
-            let w = parent.width
-            guard w > 0 else { return }
-            let value = Double(scroll.contentOffset.x / w)
-            if abs(value - parent.fractional) > 0.0001 {
-                parent.fractional = value
-            }
-        }
-
-        func scrollViewDidEndDecelerating(_ scroll: UIScrollView) {
-            settle(scroll)
-        }
-
-        func scrollViewDidEndScrollingAnimation(_ scroll: UIScrollView) {
-            settle(scroll)
-        }
-
-        private func settle(_ scroll: UIScrollView) {
-            let w = parent.width
-            guard w > 0, !parent.items.isEmpty else { return }
-            let page = Int((scroll.contentOffset.x / w).rounded())
-            let clamped = min(max(page, 0), parent.items.count - 1)
-            if parent.index != clamped { parent.index = clamped }
-            parent.fractional = Double(clamped)
-        }
     }
 }
 
