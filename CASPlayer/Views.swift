@@ -1295,7 +1295,7 @@ struct HomeHero: View {
         for item in items where backdrops[item.id] == nil {
             guard let tmdbId = item.tmdbId else { continue }
             if let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: [],
-                                             mediaType: item.mediaType) {
+                                             mediaType: item.mediaType, includeCast: false) {
                 if let url = extra.backdropURL { backdrops[item.id] = url }
                 if let text = extra.overview { overviews[item.id] = text }
             }
@@ -1712,6 +1712,8 @@ struct PosterBackgroundView: View {
 
 struct SeriesDetailView: View {
     let item: SeriesItem
+    /// 设置「演职人员」开关：关则详情不显示、TMDB 不请求 credits。
+    @AppStorage("show_cast") private var showCast = true
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -2924,7 +2926,7 @@ struct SeriesDetailView: View {
     /// 演职人员（Sen 详情同式）：横排头像 + 名字 + 角色。
     /// 数据来自作者接口 cast 字段或 TMDB credits 补充，无数据不显示、不造假。
     @ViewBuilder private var castSection: some View {
-        if !meta.cast.isEmpty {
+        if showCast, !meta.cast.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Text("演职人员").font(.system(size: 20, weight: .medium))
                     .padding(.horizontal, 16)
@@ -3306,7 +3308,7 @@ struct SeriesDetailView: View {
     /// 填了 TMDB Key 才请求：补 backdrop（池子不给）与集剧照/集标题/集简介。
     private func fetchTMDBEnrichment(tmdbId: Int) async -> TMDB.Enrichment? {
         guard TMDB.apiKey != nil else { return nil }
-        let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: [], mediaType: item.mediaType)
+        let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: [], mediaType: item.mediaType, includeCast: showCast)
         // 先应用一次让背景尽早出；详情回来后 load() 会再应用，
         // 保证演职等补充不被详情 meta 覆盖。
         if let extra { applyTMDBEnrichment(extra) }
@@ -3331,7 +3333,7 @@ struct SeriesDetailView: View {
     private func enrichEpisodesFromTMDB(tmdbId: Int) async {
         guard TMDB.apiKey != nil, !episodes.isEmpty, !meta.isMovie else { return }
         let seasons = episodes.compactMap(\.season)
-        guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: seasons, mediaType: item.mediaType) else { return }
+        guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: seasons, mediaType: item.mediaType, includeCast: showCast) else { return }
         if meta.cast.isEmpty, !extra.cast.isEmpty { meta.cast = extra.cast }
         episodes = episodes.map { ep in
             var ep = ep
@@ -4092,6 +4094,7 @@ struct SettingsView: View {
     @AppStorage("temp_retention_minutes") private var retentionMinutes = 1440
     @AppStorage("recycle_interval_minutes") private var recycleIntervalMinutes = 0
     @AppStorage("backdrop_source") private var backdropSource = "poster"
+    @AppStorage("show_cast") private var showCast = true
     @AppStorage("appearance_mode") private var appearanceMode = "system"
     @AppStorage("default_rate") private var defaultRate = 1.0
     @AppStorage("long_press_rate") private var longPressRate = 2.0
@@ -4162,7 +4165,7 @@ struct SettingsView: View {
                                backdropSource == "tmdb" ? "TMDB横版背景图" : "片池海报")
                     }
                     .buttonStyle(.plain)
-                    if backdropSource == "tmdb" {
+                    if backdropSource == "tmdb" || showCast {
                         divider
                         NavigationLink {
                             TMDBKeyEditView(hasTMDBKey: $hasTMDBKey)
@@ -4171,6 +4174,10 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                }
+
+                section("演职人员", footer: "关闭后详情页不显示演职人员，也不向 TMDB 请求演职数据") {
+                    toggleRow("person.2.fill", .indigo, "显示演职人员", $showCast)
                 }
 
                 section("播放器", footer: PlaybackPrefs.mpvAvailable ? "默认 KSPlayer 走苹果硬解更省电；mpv 杜比视界正确解码；系统 AV 原生画中画/投屏，MKV 自动拆封装。长按画面临时倍速，松开恢复默认倍速" : "mpv 需 iOS 16 或更高系统；系统 AV 原生画中画/投屏，MKV 自动拆封装。长按画面临时倍速，松开恢复默认倍速") {
