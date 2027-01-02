@@ -226,7 +226,7 @@ struct FavoritesView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             Color.clear.frame(height: 0).scrollOffsetMarker
             if items.isEmpty {
                 VStack(spacing: 12) {
@@ -625,7 +625,6 @@ struct CatalogView: View {
                     .padding(.bottom)
             }
         }
-        .scrollIndicators(.hidden)
         .scrollTopBar("首页")
         .background(heroTint ?? Color(uiColor: .systemBackground))
         .navigationTitle("首页")
