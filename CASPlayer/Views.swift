@@ -2540,7 +2540,7 @@ struct SeriesDetailView: View {
         guard let img, img.size.height > 0 else { return width * 1.02 }
         let aspect = img.size.width / img.size.height
         if aspect >= 1 {
-            return min(max(width / aspect * 1.45, width * 0.98), width * 1.10)
+            return min(max(width / aspect * 1.45, width * 0.88), width * 1.08)
         }
         return min(width * 1.08, width / aspect)
     }
