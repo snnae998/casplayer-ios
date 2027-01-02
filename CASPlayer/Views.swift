@@ -1023,10 +1023,11 @@ struct HomeHero: View {
             // 层淡入但位置不动；双缓冲预加载相邻层常驻。
             ZStack {
                 ForEach(Array(items.enumerated()), id: \.element.id) { pair in
+                    // 双层同一固定尺寸容器叠加（home10）：
+                    // 无缩放无位移无 padding 差异，只动 opacity
+                    // 交叉淡入，层间几何完全一致不露边
                     heroPage(pair.element, isCurrent: pair.offset == index)
                         .opacity(layerOpacity(pair.offset))
-                        .scaleEffect(pair.offset == index ? 1.0 : 1.02)
-                        .offset(x: pair.offset == index ? dragX * 0.06 : 0)
                         .zIndex(pair.offset == index ? 2 : 1)
                         .allowsHitTesting(pair.offset == index)
                 }
