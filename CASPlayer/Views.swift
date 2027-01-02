@@ -744,8 +744,9 @@ struct CatalogView: View {
                     if hasMore, !loading { Task { await loadNext() } }
                 }
         }
-        // 背景只有一份：页面 currentBackground，
-        // 轮播以下不再叠第二层渐变底。
+        // 背景只有一份：单一 currentBackground 承接轮播
+        // 遮罩终点，轮播以下不再叠第二层渐变底。
+        .background(currentBackground)
     }
 
 // MARK: 首页组件（Emby 式：轮播/继续观看/我的媒体/分类行）
@@ -930,6 +931,16 @@ struct HomeHero: View {
                      blue: Double(b1 + (b2 - b1) * t))
     }
 
+    /// 背景色单一收口：所有路径（拖动/goTo/loadTints/
+    /// 深浅色/出现）只经此写 currentBackground，同逻辑。
+    private func applyBackground(_ color: Color, animated: Bool = true) {
+        if animated {
+            withAnimation(.easeInOut(duration: 0.35)) { currentBackground = color }
+        } else {
+            currentBackground = color
+        }
+    }
+
     /// 切页唯一入口：海报透明度、遮罩终点色、下方底色
     /// 在同一动画事务内同步过渡（home10 消横边核心）。
     private func goTo(_ next: Int) {
@@ -938,7 +949,7 @@ struct HomeHero: View {
         withAnimation(.easeInOut(duration: 0.35)) {
             index = next
             dragX = 0
-            currentBackground = tint(for: items[next])
+            applyBackground(tint(for: items[next]))
         }
     }
 
@@ -1018,15 +1029,14 @@ struct HomeHero: View {
             // 同一 currentBackground，背景只有一份。
             LinearGradient(
                 stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .clear, location: 0.28),
+                    .init(color: currentBackground.opacity(0), location: 0),
+                    .init(color: currentBackground.opacity(0), location: 0.28),
                     .init(color: currentBackground.opacity(0.25), location: 0.48),
                     .init(color: currentBackground.opacity(0.75), location: 0.72),
                     .init(color: currentBackground, location: 1.0),
                 ],
                 startPoint: .top, endPoint: .bottom)
-                .frame(width: bleedWidth, height: bleedHeight + 2)
-                .offset(y: 2)
+                .frame(width: bleedWidth, height: bleedHeight)
                 .ignoresSafeArea(.all)
                 .allowsHitTesting(false)
             Color.clear
@@ -1049,7 +1059,7 @@ struct HomeHero: View {
                             let c = blendedTint(from: items[index],
                                                 to: items[neighbor],
                                                 progress: f)
-                            currentBackground = c
+                            applyBackground(c, animated: false)
                         }
                     }
                     .onEnded { value in
@@ -1173,14 +1183,12 @@ struct HomeHero: View {
         }
         .onChange(of: colorScheme) { _ in
             if let item = current {
-                withAnimation(.easeInOut(duration: 0.35)) {
-                    currentBackground = tint(for: item)
-                }
+                applyBackground(tint(for: item))
             }
         }
         .onAppear {
             if let item = current, tints[item.id] != nil {
-                currentBackground = tint(for: item)
+                applyBackground(tint(for: item), animated: false)
             }
         }
         .task(id: items.map(\.id).joined(separator: ",")) {
@@ -1236,9 +1244,7 @@ struct HomeHero: View {
             // 异步取色防覆盖：只有当前海报的取色结果才
             // 更新背景，旧海报晚到结果不得盖掉新背景
             if item.id == current?.id, dragX == 0 {
-                withAnimation(.easeInOut(duration: 0.35)) {
-                    currentBackground = tint(for: item)
-                }
+                applyBackground(tint(for: item))
             }
         }
     }
@@ -1565,8 +1571,8 @@ struct PosterBackgroundView: View {
     private var scrim: LinearGradient {
         LinearGradient(
             stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .clear, location: 0.28),
+                .init(color: background.opacity(0), location: 0),
+                .init(color: background.opacity(0), location: 0.28),
                 .init(color: background.opacity(0.25), location: 0.48),
                 .init(color: background.opacity(0.75), location: 0.72),
                 .init(color: background, location: 1.0)
