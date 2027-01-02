@@ -960,6 +960,16 @@ struct HomeHero: View {
         colorScheme == .dark ? .white.opacity(0.85) : .black.opacity(0.62)
     }
 
+    private func layerOpacity(_ i: Int) -> Double {
+        let w = max(UIScreen.main.bounds.width, 1)
+        let f = min(abs(dragX) / w, 1)
+        if dragX == 0 { return i == index ? 1 : 0 }
+        let neighbor = dragX < 0 ? index + 1 : index - 1
+        if i == index { return 1 - Double(f) * 0.85 }
+        if i == neighbor { return Double(f) * 0.85 }
+        return 0
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             // 自有分页器（UIKit paging）：逐帧回报连续页位置，
