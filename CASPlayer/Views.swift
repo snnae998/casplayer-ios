@@ -988,6 +988,24 @@ struct HomeHero: View {
                 }
             }
             .frame(height: heroHeight)
+            // 固定渐变遮罩锁死海报层之上（home9 消底边）：
+            // 不随页走，最后 15% 纯页面底色，高度多 2pt 向下
+            // 溢出盖住交界防亚像素缝；终点色与下方区域背景
+            // 同一 heroTint，严格同色无界线。
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.28), location: 0),
+                    .init(color: .clear, location: 0.24),
+                    .init(color: .clear, location: 0.45),
+                    .init(color: tintColor.opacity(0.55), location: 0.70),
+                    .init(color: tintColor, location: 0.85),
+                    .init(color: tintColor, location: 1.0),
+                ],
+                startPoint: .top, endPoint: .bottom)
+                .frame(height: heroHeight + 2)
+                .offset(y: 1)
+                .allowsHitTesting(false)
+            Color.clear
             .contentShape(Rectangle())
             .onTapGesture {
                 if let item = current { navItem = item }
@@ -1012,6 +1030,34 @@ struct HomeHero: View {
                     }
             )
             .animation(.easeInOut(duration: 0.55), value: index)
+            if let item = current {
+            VStack(spacing: 7) {
+                Text(item.title)
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundStyle(heroText)
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                heroSubtitleText(item)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(heroSubText)
+                    .lineLimit(1)
+                if let overview = overviews[item.id], !overview.isEmpty {
+                    Text(overview)
+                        .font(.system(size: 14))
+                        .lineSpacing(3)
+                        .foregroundStyle(heroSubText)
+                        .lineLimit(2).truncationMode(.tail)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 76)
+            // 文字层不交叉淡入（home9 鬼影根因）：只显示当前页
+            // 文字硬切，背景图层照常交叉淡入，两页剧名简介
+            // 永不重叠；transaction 关动画防被外层淡入带上。
+            .allowsHitTesting(false)
+            .transaction { $0.animation = nil }
+            }
             NavigationLink(
                 destination: Group {
                     if let navItem { SeriesDetailView(item: navItem) }
@@ -1080,9 +1126,8 @@ struct HomeHero: View {
             }
         }
         .frame(height: heroHeight)
-        .background(interpolatedTint)
-        .animation(.easeInOut(duration: 0.45), value: index)
-        .clipped()
+        .background(tintColor)
+        .animation(.easeInOut(duration: 0.55), value: index)
         .ignoresSafeArea(edges: .top)
         .onReceive(timer) { _ in
             guard items.count > 1 else { return }
@@ -1095,8 +1140,8 @@ struct HomeHero: View {
         }
         .onChange(of: index) { newValue in
             fractional = Double(newValue)
-            withAnimation(.easeInOut(duration: 0.45)) {
-                pageTint = interpolatedTint
+            withAnimation(.easeInOut(duration: 0.55)) {
+                pageTint = tintColor
             }
         }
         .onAppear { pageTint = interpolatedTint }
@@ -1125,47 +1170,17 @@ struct HomeHero: View {
                     }
                 }
                 .clipped()
-            // 下半部渐变融进氛围底色：从图面平滑过渡到整页底色，
-            // 无硬边（Sen 首页同款观感）
-            LinearGradient(
-                stops: [
-                    .init(color: .black.opacity(0.28), location: 0),
-                    .init(color: .clear, location: 0.24),
-                    .init(color: .clear, location: 0.40),
-                    .init(color: tint(for: item).opacity(0.38), location: 0.60),
-                    .init(color: tint(for: item).opacity(0.78), location: 0.78),
-                    // 底边以上就完全融到本页氛围色实色，底边与
-                    // 页面背景（插值色）同色衔接，无界线
-                    .init(color: tint(for: item), location: 0.90),
-                    .init(color: tint(for: item), location: 1.0),
-                ],
-                startPoint: .top, endPoint: .bottom)
-            VStack(spacing: 7) {
-                Text(item.title)
-                    .font(.system(size: 32, weight: .bold))
-                    .foregroundStyle(heroText)
-                    .lineLimit(1).minimumScaleFactor(0.65)
-                heroSubtitleText(item)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(heroSubText)
-                    .lineLimit(1)
-                if let overview = overviews[item.id], !overview.isEmpty {
-                    Text(overview)
-                        .font(.system(size: 14))
-                        .lineSpacing(3)
-                        .foregroundStyle(heroSubText)
-                        .lineLimit(2).truncationMode(.tail)
-                }
-            }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 24)
-            .padding(.bottom, 76)
-            // 文字层不交叉淡入（home9 鬼影根因）：只显示当前页
-            // 文字硬切，背景图层照常交叉淡入，两页剧名简介
-            // 永不重叠；transaction 关动画防被外层淡入带上。
-            .opacity(isCurrent ? 1 : 0)
-            .transaction { $0.animation = nil }
+                // 图片层底部羽化（home9 消底边）：72% 起渐隐到
+                // 透明，露出下方同色氛围底，与固定遮罩叠加后
+                // 轮播底边无硬线。
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .white, location: 0),
+                            .init(color: .white, location: 0.72),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        startPoint: .top, endPoint: .bottom))
         }
         .frame(maxWidth: .infinity)
         .frame(height: heroHeight)
