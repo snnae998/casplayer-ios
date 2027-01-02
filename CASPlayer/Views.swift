@@ -1643,18 +1643,30 @@ struct PosterBackgroundView: View {
         LinearGradient(
             stops: [
                 .init(color: .white, location: 0),
-                .init(color: .white, location: 0.34),
-                .init(color: .white.opacity(0.68), location: 0.56),
-                .init(color: .white.opacity(0.34), location: 0.76),
-                .init(color: .white.opacity(0.10), location: 0.91),
+                .init(color: .white, location: 0.42),
+                .init(color: .white.opacity(0.72), location: 0.62),
+                .init(color: .white.opacity(0.38), location: 0.80),
+                .init(color: .white.opacity(0.12), location: 0.93),
                 .init(color: .clear, location: 1.0)
             ],
             startPoint: .top, endPoint: .bottom
         )
     }
 
+    /// 图片按宽 scaledToFit 后的实际显示高度。home13 硬边根因：
+    /// 横版图实际高度（如 16:9 约 0.56 倍宽）远小于遮罩容器
+    /// （imageHeight+110，约 0.88 倍宽+110），遮罩在图片底边处
+    /// 还剩约八成不透明，图片先结束、渐隐没走完，底边硬切。
+    /// 遮罩必须与图片实际高度严格同高，渐隐在图片底边恰好归零。
+    private var displayHeight: CGFloat {
+        if let backdropImage, backdropImage.size.width > 0 {
+            return contentWidth * backdropImage.size.height / backdropImage.size.width
+        }
+        return imageHeight
+    }
+
     var body: some View {
-        let height = imageHeight + 110
+        let height = max(imageHeight + 110, displayHeight)
         Group {
             if let backdropImage {
                 Image(uiImage: backdropImage)
@@ -1669,7 +1681,12 @@ struct PosterBackgroundView: View {
             }
         }
         .frame(width: width, height: height, alignment: .top)
-        .mask(fadeMask.frame(width: width, height: height))
+        // 遮罩只罩图片实际高度并顶对齐，底边 alpha 恰好为 0
+        .mask(
+            fadeMask
+                .frame(width: width, height: displayHeight)
+                .frame(width: width, height: height, alignment: .top)
+        )
         .animation(.easeInOut(duration: 0.35), value: imageHeight)
     }
 }
@@ -2378,13 +2395,17 @@ struct SeriesDetailView: View {
             detailBackground
             Group {
                 if let img = backdropImage ?? posterImage {
-                    Image(uiImage: img).resizable().scaledToFit()
-                        .frame(width: contentWidth, alignment: .top)
+                    // 模糊底铺满整页（scaledToFill 同图），头图渐隐后
+                    // 露出的是同图模糊色而非平色块，人物下半融进背景
+                    Image(uiImage: img).resizable().scaledToFill()
+                        .frame(width: width, height: height)
+                        .clipped()
                 } else {
                     CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
-                        image.resizable().scaledToFit()
+                        image.resizable().scaledToFill()
                     } placeholder: { Color.clear }
-                    .frame(width: contentWidth, alignment: .top)
+                    .frame(width: width, height: height)
+                    .clipped()
                 }
             }
             .frame(width: width, height: height, alignment: .top)
@@ -2394,10 +2415,10 @@ struct SeriesDetailView: View {
                     .init(color: Color(uiColor: .systemBackground).opacity(0),
                           location: 0),
                     .init(color: Color(uiColor: .systemBackground)
-                            .opacity(colorScheme == .dark ? 0.48 : 0.60),
+                            .opacity(colorScheme == .dark ? 0.48 : 0.50),
                           location: fadeEnd),
                     .init(color: Color(uiColor: .systemBackground)
-                            .opacity(colorScheme == .dark ? 0.48 : 0.60),
+                            .opacity(colorScheme == .dark ? 0.48 : 0.50),
                           location: 1)
                 ],
                 startPoint: .top, endPoint: .bottom)
@@ -2509,7 +2530,7 @@ struct SeriesDetailView: View {
     private func immersiveBackdrop(width: CGFloat, contentWidth: CGFloat) -> some View {
         PosterBackgroundView(
             posterURL: meta.posterURL ?? item.posterURL,
-            backdropImage: backdropImage,
+            backdropImage: backdropImage ?? posterImage,
             width: width,
             contentWidth: contentWidth,
             imageHeight: backdropImageHeight(width: contentWidth),
