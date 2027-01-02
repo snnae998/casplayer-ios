@@ -3177,7 +3177,8 @@ struct SeriesDetailView: View {
                     Text(overview)
                         .font(.system(size: 13)).foregroundStyle(overviewColor)
                         .lineSpacing(2).lineLimit(2)
-                        .frame(height: 36, alignment: .topLeading)
+                        // 36 高装不下两行 13 号字+行距，第二行被裁半行；放足 42
+                        .frame(height: 42, alignment: .topLeading)
                 }
             }
             .frame(width: cardWidth, alignment: .topLeading)
