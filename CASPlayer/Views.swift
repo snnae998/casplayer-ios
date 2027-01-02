@@ -276,7 +276,7 @@ struct SearchView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             Color.clear.frame(height: 0).scrollOffsetMarker
             VStack(alignment: .leading, spacing: 16) {
                 if !state.authorized {
@@ -578,13 +578,16 @@ struct CatalogView: View {
     @State private var noFreshPages = 0
     /// 首页底色跟随轮播图氛围色（Sen 式），由 HomeHero 回报
     @State private var heroTint: Color? = nil
+    /// 后台全量拉取进行中（防重入）：数字按全量总数显示
+    @State private var loadingAll = false
 
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: hSizeClass == .regular ? 136 : 104), spacing: 12)]
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
+          VStack(spacing: 0) {
             Color.clear.frame(height: 0).scrollOffsetMarker
             if !state.authorized {
                 LoginPromptCard(state: state)
@@ -607,26 +610,15 @@ struct CatalogView: View {
                 homeSections
                     .padLimitedWidth(1024)
             }
-            if loading {
-                VStack(spacing: 8) {
-                    ProgressView()
-                    if !items.isEmpty {
-                        Text("已加载 \(items.count) 部，正在继续加载…")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding()
-            } else if !items.isEmpty && !searching {
-                // 计数随增量加载更新；拉完后显示最终对账
-                Text(hasMore ? "已加载 \(items.count) 部 · 继续下滑加载更多" : reconcileText)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.bottom)
+            if loading && items.isEmpty {
+                ProgressView().padding()
             }
+          }
         }
         .scrollTopBar("首页")
-        .background(heroTint ?? Color(uiColor: .systemBackground))
+        .background((heroTint ?? Color(uiColor: .systemBackground))
+            .ignoresSafeArea(edges: .top))
+        .animation(.easeInOut(duration: 0.7), value: heroTint)
         .navigationTitle("首页")
         .navigationBarHidden(true)
         .ignoresSafeArea(edges: .top)
@@ -643,13 +635,14 @@ struct CatalogView: View {
             lastPageSignature = nil
             noFreshPages = 0
             await loadNext()
+            Task { await loadAllRemaining() }
         }
         .task(id: state.authorized) {
-            if state.authorized && items.isEmpty { await loadNext() }
+            if state.authorized && items.isEmpty { await loadAllRemaining() }
         }
         .onAppear {
-            if state.authorized && items.isEmpty && !loading {
-                Task { await loadNext() }
+            if state.authorized && hasMore && !loading {
+                Task { await loadAllRemaining() }
             }
         }
     }
@@ -688,39 +681,45 @@ struct CatalogView: View {
 
     @ViewBuilder
     private var homeSections: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 0) {
             HomeHero(items: Array(items.prefix(8)), pageTint: $heroTint)
             if !continueEntries.isEmpty {
                 ContinueRow(entries: continueEntries, state: state)
+                    .padding(.top, 22)
             }
             CategoryCards(categories: Self.homeCategories.map { cat in
                 let list = items(in: cat)
                 return (name: cat, count: list.count,
                         items: list, complete: !hasMore)
             })
+            .padding(.top, 22)
             // 最近更新：目录接口默认顺序前列（接口没给上架时间字段，
             // 排序口径以服务端默认顺序为准，不冒充入库时间）
             PosterRow(title: "最近更新", items: Array(items.prefix(20)),
-                      count: items.count,
+                      count: hasMore ? nil : items.count,
                       allItems: items, complete: !hasMore)
+                .padding(.top, 22)
             // 七类行全显示：还没加载到的类先露标题与数量，
             // 随分页加载补齐，不整行消失
             ForEach(Self.homeCategories, id: \.self) { cat in
                 let list = items(in: cat)
                 PosterRow(title: cat, items: Array(list.prefix(20)),
-                          count: list.count,
+                          count: hasMore ? nil : list.count,
                           allItems: list, complete: !hasMore)
+                    .padding(.top, 22)
             }
             ForEach(Self.extraCategories, id: \.self) { cat in
                 let list = items(in: cat)
                 if !list.isEmpty {
                     PosterRow(title: cat, items: Array(list.prefix(20)),
-                              count: list.count,
+                              count: hasMore ? nil : list.count,
                               allItems: list, complete: !hasMore)
+                        .padding(.top, 22)
                 }
             }
-            // Sen 式底部统计胶囊：真实目录计数，拉全后准确
-            HomeStatsCapsules(items: items)
+            // Sen 式底部统计胶囊：全量总数，拉全前占位不跳数
+            HomeStatsCapsules(items: items, complete: !hasMore)
+                .padding(.top, 22)
             // 边滑边加载哨兵：滑到首页底部续拉下一页，行与计数随之补全
             Color.clear.frame(height: 1)
                 .onAppear {
@@ -728,25 +727,27 @@ struct CatalogView: View {
                 }
         }
         .padding(.bottom, 8)
-        .background(heroTint ?? Color(uiColor: .systemBackground))
-        .animation(.easeInOut(duration: 0.6), value: heroTint)
+        // 氛围底色向下延伸：轮播下整段带图片色调，越下越淡
+        // 融回系统底色，不断层不留白块（我的媒体区同色延续）
+        .background(
+            VStack(spacing: 0) {
+                LinearGradient(
+                    stops: [
+                        .init(color: heroTint ?? Color(uiColor: .systemBackground), location: 0),
+                        .init(color: (heroTint ?? Color(uiColor: .systemBackground)).opacity(0.55), location: 0.45),
+                        .init(color: Color(uiColor: .systemBackground), location: 1.0),
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+                    .frame(height: 1100)
+                Color(uiColor: .systemBackground)
+            }
+            .animation(.easeInOut(duration: 0.7), value: heroTint)
+        )
     }
 
 // MARK: 首页组件（Emby 式：轮播/继续观看/我的媒体/分类行）
 
 /// 顶部大图轮播：目录前列条目，海报不裁主体（模糊底+完整海报），
-
-    /// 底部对账：已加载 + 过滤无源 = 已见原始条目；与 total 的差额明示
-    private var reconcileText: String {
-        let filtered = max(rawSeenCount - items.count, 0)
-        guard let total = totalCount, total > 0 else {
-            return "已加载 \(items.count) 部 · 过滤无源 \(filtered) 部"
-        }
-        let missing = total - rawSeenCount
-        return missing > 0
-            ? "已加载 \(items.count) 部 · 过滤无源 \(filtered) 部 · 片池共 \(total) 部 · 还差 \(missing) 部未拉到，下拉刷新重试"
-            : "已加载 \(items.count) 部 · 过滤无源 \(filtered) 部 · 片池共 \(total) 部"
-    }
 
     /// 增量分页：一次只拉一页，第一页出来即可滚动，
     /// 滑近底部由 onAppear 续拉下一页，直到拉完。不再一次性全量拉取。
@@ -786,14 +787,6 @@ struct CatalogView: View {
             }
             if page > 60 { hasMore = false }
             errorText = nil
-            // 第一页没填满屏幕时近底部项已可见但 onAppear 可能先于
-            // loading 结束触发被吞：若已加载很少且还有下一页，主动续拉一页
-            if hasMore, items.count < 12 {
-                Task {
-                    try? await Task.sleep(nanoseconds: 150_000_000)
-                    await loadNext()
-                }
-            }
         } catch {
             // 取消不是错误：静默 + 脱离视图生命周期的任务自动重试，
             // page 保留进度，从被取消的那页续拉（test03 红字教训）。
@@ -810,6 +803,24 @@ struct CatalogView: View {
                 return
             }
             errorText = error.localizedDescription
+        }
+    }
+
+    /// 进首页即后台把目录全量拉完：版块数字与统计胶囊按全量
+    /// 总数固定显示，不随滚动加载跳数；海报行边拉边显示。
+    private func loadAllRemaining() async {
+        guard state.authorized, !loadingAll else { return }
+        loadingAll = true
+        defer { loadingAll = false }
+        while hasMore {
+            let before = page
+            await loadNext()
+            if errorText != nil { break }
+            if page == before {
+                // 正在加载或被取消重试中：稍等再续，不空转
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                if page == before && !loading { break }
+            }
         }
     }
 
@@ -862,8 +873,19 @@ struct HomeHero: View {
             return Color(uiColor: .systemBackground)
         }
         return colorScheme == .dark
-            ? tint.blended(toward: .black, fraction: 0.78)
-            : tint.blended(toward: .white, fraction: 0.84)
+            ? tint.blended(toward: .black, fraction: 0.66)
+            : tint.blended(toward: .white, fraction: 0.70)
+    }
+
+    /// 每页自己的氛围色：渐变按本页图片取色，切换滑动时
+    /// 各页渐变与自身图面衔接，不等 index 落定才换色（无痕）
+    private func tint(for item: SeriesItem) -> Color {
+        guard let tint = tints[item.id] else {
+            return Color(uiColor: .systemBackground)
+        }
+        return colorScheme == .dark
+            ? tint.blended(toward: .black, fraction: 0.66)
+            : tint.blended(toward: .white, fraction: 0.70)
     }
 
     /// 文字压在浅/深氛围底上：浅底深字、深底白字（Sen 浅底深字）
@@ -937,8 +959,9 @@ struct HomeHero: View {
         }
         .frame(height: heroHeight)
         .background(tintColor)
-        .animation(.easeInOut(duration: 0.6), value: index)
+        .animation(.easeInOut(duration: 0.7), value: index)
         .clipped()
+        .ignoresSafeArea(edges: .top)
         .onReceive(timer) { _ in
             guard items.count > 1 else { return }
             withAnimation { index = (index + 1) % items.count }
@@ -981,10 +1004,11 @@ struct HomeHero: View {
                 stops: [
                     .init(color: .black.opacity(0.28), location: 0),
                     .init(color: .clear, location: 0.24),
-                    .init(color: .clear, location: 0.42),
-                    .init(color: tintColor.opacity(0.55), location: 0.66),
-                    .init(color: tintColor.opacity(0.92), location: 0.84),
-                    .init(color: tintColor, location: 1.0),
+                    .init(color: .clear, location: 0.40),
+                    .init(color: tint(for: item).opacity(0.38), location: 0.62),
+                    .init(color: tint(for: item).opacity(0.78), location: 0.80),
+                    .init(color: tint(for: item), location: 0.94),
+                    .init(color: tint(for: item), location: 1.0),
                 ],
                 startPoint: .top, endPoint: .bottom)
             VStack(spacing: 7) {
@@ -1195,19 +1219,11 @@ struct CategoryCards: View {
                         NavigationLink(destination: CategoryGridView(title: cat.name,
                                                                      items: cat.items,
                                                                      complete: cat.complete)) {
-                            ZStack(alignment: .bottomTrailing) {
-                                Image(coverName(cat.name))
-                                    .resizable().scaledToFill()
-                                    .frame(width: hSizeClass == .regular ? 240 : 176,
-                                           height: hSizeClass == .regular ? 135 : 99)
-                                    .clipped()
-                                Text("\(cat.count)")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 8).padding(.vertical, 3)
-                                    .background(.black.opacity(0.55), in: Capsule())
-                                    .padding(8)
-                            }
+                            Image(coverName(cat.name))
+                                .resizable().scaledToFill()
+                                .frame(width: hSizeClass == .regular ? 240 : 176,
+                                       height: hSizeClass == .regular ? 135 : 99)
+                                .clipped()
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14)
                                 .strokeBorder(.white.opacity(0.08)))
@@ -1277,6 +1293,8 @@ struct PosterRow: View {
 /// 数字渐变色，全部由已加载目录真实计数，拉全后准确。
 struct HomeStatsCapsules: View {
     let items: [SeriesItem]
+    /// 全量拉完才露真数；未拉完占位，避免数字随加载跳动
+    var complete: Bool = true
 
     private var movieCount: Int { items.filter { $0.mediaType == "movie" }.count }
     private var showCount: Int { items.count - movieCount }
@@ -1290,6 +1308,7 @@ struct HomeStatsCapsules: View {
             capsule("节目", showCount, [.purple, .blue])
             capsule("集数", episodeTotal, [.teal, .green])
         }
+        .frame(maxWidth: .infinity, alignment: .center)
         .padding(.horizontal, 16)
         .padding(.top, 4)
     }
@@ -1300,7 +1319,7 @@ struct HomeStatsCapsules: View {
             Text(label)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
-            Text(value.formatted())
+            Text(complete ? value.formatted() : "···")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(LinearGradient(colors: colors,
                                                 startPoint: .leading,
@@ -1324,7 +1343,7 @@ struct CategoryGridView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(items) { item in
                     NavigationLink(destination: SeriesDetailView(item: item)) {
@@ -1335,11 +1354,6 @@ struct CategoryGridView: View {
             }
             .padding()
             .padLimitedWidth(1024)
-            if !complete {
-                Text("已加载 \(items.count) 部，目录还在继续加载，回首页下滑可加载更多")
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .padding(.bottom)
-            }
         }
         .background(Color(uiColor: .systemBackground))
         .navigationTitle(title)
@@ -1842,7 +1856,7 @@ struct SeriesDetailView: View {
 
             if playerSourceChoices.isEmpty {
                 ScrollViewReader { proxy in
-                    ScrollView {
+                    ScrollView(showsIndicators: false) {
                         LazyVStack(spacing: 4) {
                             ForEach(Array(episodeGroups.enumerated()), id: \.offset) { _, group in
                                 playerEpisodeRow(group)
@@ -1861,7 +1875,7 @@ struct SeriesDetailView: View {
                     }
                 }
             } else {
-                ScrollView {
+                ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 4) {
                         ForEach(playerSourceChoices) { ep in
                             Button {
@@ -1988,7 +2002,7 @@ struct SeriesDetailView: View {
         // iPad 宽屏内容限宽 760 居中（大图高度按限宽算，不再占大半屏）；
         // 手机宽度小于 760，contentWidth == width，版式数值原样不动。
         let contentWidth = min(width, 760)
-        return ScrollView {
+        return ScrollView(showsIndicators: false) {
             ZStack(alignment: .top) {
                 immersiveBackdrop(width: width, contentWidth: contentWidth)
                 VStack(alignment: .center, spacing: 10) {
@@ -3515,7 +3529,7 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -3679,7 +3693,7 @@ struct SettingsView: View {
     @State private var sweepStatus = ""
 
     var body: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             Color.clear.frame(height: 0).scrollOffsetMarker
             VStack(alignment: .leading, spacing: 26) {
                 poolCard
@@ -4607,7 +4621,7 @@ struct SeasonEpisodeListView: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            ScrollView(showsIndicators: false) {
                 LazyVStack(spacing: 6) {
                     ForEach(groups, id: \.first!.id) { group in
                         episodeRow(group)
