@@ -3250,7 +3250,7 @@ struct SeriesDetailView: View {
             }
         }
         // TMDB 背景与详情接口并行，不串行等待
-        let tmdbTask = Task { await enrichFromTMDB(tmdbId: tmdbId) }
+        let tmdbTask = Task { await fetchTMDBEnrichment(tmdbId: tmdbId) }
         do {
             let detail = try await CasPool.shared.seriesDetail(tmdbId: tmdbId, mediaType: item.mediaType)
             let kept = meta
@@ -3262,6 +3262,7 @@ struct SeriesDetailView: View {
             if meta.score == nil { meta.score = kept.score }
             if meta.firstAirDate == nil { meta.firstAirDate = kept.firstAirDate }
             if meta.runtime == nil { meta.runtime = kept.runtime }
+            if meta.cast.isEmpty { meta.cast = kept.cast }
             if let poster = meta.posterURL, poster != item.posterURL {
                 Task {
                     if let image = await ImageDiskCache.image(for: poster) {
@@ -3276,7 +3277,9 @@ struct SeriesDetailView: View {
             if Self.useTMDBBackdrop, let b = meta.backdropURL {
                 Task { await preloadBackdrop(b) }
             }
-            _ = await tmdbTask.value
+            // TMDB 与详情并行：无论谁先回来，详情落定后再把补充
+            // （含演职）应用一遍，避免先到的 cast 被 meta 整体覆盖冲掉。
+            if let extra = await tmdbTask.value { applyTMDBEnrichment(extra) }
             await enrichEpisodesFromTMDB(tmdbId: tmdbId)
         } catch {
             tmdbTask.cancel()
@@ -3294,9 +3297,16 @@ struct SeriesDetailView: View {
     }
 
     /// 填了 TMDB Key 才请求：补 backdrop（池子不给）与集剧照/集标题/集简介。
-    private func enrichFromTMDB(tmdbId: Int) async {
-        guard TMDB.apiKey != nil else { return }
-        guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: [], mediaType: item.mediaType) else { return }
+    private func fetchTMDBEnrichment(tmdbId: Int) async -> TMDB.Enrichment? {
+        guard TMDB.apiKey != nil else { return nil }
+        let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: [], mediaType: item.mediaType)
+        // 先应用一次让背景尽早出；详情回来后 load() 会再应用，
+        // 保证演职等补充不被详情 meta 覆盖。
+        if let extra { applyTMDBEnrichment(extra) }
+        return extra
+    }
+
+    private func applyTMDBEnrichment(_ extra: TMDB.Enrichment) {
         let backdropEnabled = Self.useTMDBBackdrop
         if backdropEnabled, meta.backdropURL == nil { meta.backdropURL = extra.backdropURL }
         if !extra.genres.isEmpty { meta.genres = extra.genres }
@@ -3305,14 +3315,17 @@ struct SeriesDetailView: View {
         if meta.score == nil { meta.score = extra.score }
         if meta.firstAirDate == nil { meta.firstAirDate = extra.firstAirDate }
         if meta.runtime == nil { meta.runtime = extra.runtime }
-        if meta.cast.isEmpty { meta.cast = extra.cast }
-        if backdropEnabled, let backdrop = meta.backdropURL { await preloadBackdrop(backdrop) }
+        if meta.cast.isEmpty, !extra.cast.isEmpty { meta.cast = extra.cast }
+        if backdropEnabled, let backdrop = meta.backdropURL {
+            Task { await preloadBackdrop(backdrop) }
+        }
     }
 
     private func enrichEpisodesFromTMDB(tmdbId: Int) async {
         guard TMDB.apiKey != nil, !episodes.isEmpty, !meta.isMovie else { return }
         let seasons = episodes.compactMap(\.season)
-        guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: seasons) else { return }
+        guard let extra = await TMDB.enrich(tmdbId: tmdbId, seasons: seasons, mediaType: item.mediaType) else { return }
+        if meta.cast.isEmpty, !extra.cast.isEmpty { meta.cast = extra.cast }
         episodes = episodes.map { ep in
             var ep = ep
             if let season = ep.season, let episode = ep.episode,

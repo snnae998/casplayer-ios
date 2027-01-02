@@ -57,7 +57,7 @@ enum TMDB {
             }
             return result
         }
-        if let tv = await get("/3/tv/\(tmdbId)?append_to_response=content_ratings,credits", key: key) {
+        if let tv = await get("/3/tv/\(tmdbId)?append_to_response=content_ratings,credits,aggregate_credits", key: key) {
             if let path = tv["backdrop_path"] as? String, !path.isEmpty {
                 result.backdropURL = URL(string: "https://image.tmdb.org/t/p/w1280\(path)")
             }
@@ -103,7 +103,10 @@ enum TMDB {
 
 
     private static func parseCast(_ json: [String: Any]) -> [CastMember] {
-        let raw = ((json["credits"] as? [String: Any])?["cast"] as? [Any]) ?? []
+        var raw = ((json["credits"] as? [String: Any])?["cast"] as? [Any]) ?? []
+        if raw.isEmpty {
+            raw = ((json["aggregate_credits"] as? [String: Any])?["cast"] as? [Any]) ?? []
+        }
         let sorted = raw.compactMap { $0 as? [String: Any] }
             .sorted { (($0["order"] as? Int) ?? 999) < (($1["order"] as? Int) ?? 999) }
         return sorted.prefix(30).compactMap { d in
@@ -132,7 +135,7 @@ enum TMDB {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if isBearer { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
         req.timeoutInterval = 10
-        req.cachePolicy = .returnCacheDataElseLoad
+        req.cachePolicy = .reloadRevalidatingCacheData
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
