@@ -584,7 +584,7 @@ final class KSPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         playerView.srtControl.selectedSubtitleInfo = infos[index]
     }
 
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { Orientation.playbackMask }
     override var shouldAutorotate: Bool { true }
 
     override func viewWillDisappear(_ animated: Bool) {

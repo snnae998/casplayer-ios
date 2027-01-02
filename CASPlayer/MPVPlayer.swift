@@ -426,7 +426,7 @@ final class MPVPlayerViewController: UIViewController, UIGestureRecognizerDelega
         }
     }
 
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { Orientation.playbackMask }
     override var shouldAutorotate: Bool { true }
 
     override func viewWillDisappear(_ animated: Bool) {

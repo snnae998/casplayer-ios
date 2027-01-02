@@ -1726,7 +1726,7 @@ final class AVPlayerViewController: UIViewController, UIGestureRecognizerDelegat
         PlaybackDiagnostics.log("AV PiP 启动失败：\(error.localizedDescription)")
     }
 
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { Orientation.playbackMask }
     override var shouldAutorotate: Bool { true }
 
     override func viewWillDisappear(_ animated: Bool) {
