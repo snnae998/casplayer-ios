@@ -172,6 +172,13 @@ struct EpisodeEntry: Identifiable, Hashable {
 }
 
 /// 详情元数据：池子给什么用什么，缺失字段为 nil，UI 隐藏对应行，不编造。
+struct CastMember: Identifiable, Hashable {
+    var id: String { name + "|" + (character ?? "") }
+    var name: String
+    var character: String? = nil
+    var profileURL: URL? = nil
+}
+
 struct SeriesMeta {
     var title: String = ""
     var backdropURL: URL? = nil
@@ -187,6 +194,7 @@ struct SeriesMeta {
     var episodeCount: Int? = nil
     var seasonCount: Int? = nil
     var isMovie: Bool = false
+    var cast: [CastMember] = []
 }
 
 struct CasFile {
@@ -559,6 +567,20 @@ actor CasPool {
         let respType = str(seriesDict, ["media_type", "kind"]) ?? str(root, ["media_type", "kind"])
         meta.isMovie = (respType ?? usedType) == "movie"
             || (meta.category?.hasPrefix("movie") ?? false)
+        // 演职人员：作者接口若带 cast/credits/actors 就解析，没有则留空走 TMDB 补充
+        let castRaw = (seriesDict["cast"] as? [Any])
+            ?? ((seriesDict["credits"] as? [String: Any])?["cast"] as? [Any])
+            ?? (seriesDict["actors"] as? [Any])
+            ?? (root["cast"] as? [Any])
+            ?? ((root["credits"] as? [String: Any])?["cast"] as? [Any])
+            ?? []
+        meta.cast = castRaw.compactMap { v -> CastMember? in
+            guard let d = v as? [String: Any],
+                  let name = str(d, ["name", "actor_name", "original_name"]) else { return nil }
+            let character = str(d, ["character", "role", "character_name"])
+            let profile = urlValue(d, ["profile_url", "profile_path", "avatar_url", "image_url", "photo_url"])
+            return CastMember(name: name, character: character, profileURL: profile)
+        }
         // 详情按季返回：根字段 season 是本次返回的季，seasons 是全部季
         // 列表，episodes 只有该季的集。不带 season 参数时服务端默认给
         // seasons 的第一季——带第 0 季特别篇的剧（如动漫《遮天》seasons

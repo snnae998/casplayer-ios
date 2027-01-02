@@ -35,6 +35,7 @@ enum TMDB {
         var firstAirDate: String?
         var runtime: Int?
         var episodes: [String: EpisodeInfo] = [:]  // "season-episode"
+        var cast: [CastMember] = []
     }
 
     /// 用 tmdb_id 拉 backdrop 与各季集剧照/集标题/集简介；失败返回 nil，不影响主流程。
@@ -43,7 +44,7 @@ enum TMDB {
         guard let key = apiKey else { return nil }
         var result = Enrichment()
         if mediaType == "movie" {
-            if let mv = await get("/3/movie/\(tmdbId)", key: key) {
+            if let mv = await get("/3/movie/\(tmdbId)?append_to_response=credits", key: key) {
                 if let path = mv["backdrop_path"] as? String, !path.isEmpty {
                     result.backdropURL = URL(string: "https://image.tmdb.org/t/p/w1280\(path)")
                 }
@@ -52,10 +53,11 @@ enum TMDB {
                 result.runtime = mv["runtime"] as? Int
                 if let v = mv["vote_average"] as? Double, v > 0 { result.score = v }
                 if let d = mv["release_date"] as? String, !d.isEmpty { result.firstAirDate = d }
+                result.cast = parseCast(mv)
             }
             return result
         }
-        if let tv = await get("/3/tv/\(tmdbId)?append=content_ratings", key: key) {
+        if let tv = await get("/3/tv/\(tmdbId)?append_to_response=content_ratings,credits", key: key) {
             if let path = tv["backdrop_path"] as? String, !path.isEmpty {
                 result.backdropURL = URL(string: "https://image.tmdb.org/t/p/w1280\(path)")
             }
@@ -69,6 +71,7 @@ enum TMDB {
                 ?? ratings.first { ($0["iso_3166_1"] as? String) == "US" }
                 ?? ratings.first
             if let r = pick?["rating"] as? String, !r.isEmpty { result.rating = r }
+            result.cast = parseCast(tv)
         }
         await withTaskGroup(of: (Int, [[String: Any]]?).self) { group in
             for season in Set(seasons).sorted() where season > 0 {
@@ -96,6 +99,25 @@ enum TMDB {
             }
         }
         return result
+    }
+
+
+    private static func parseCast(_ json: [String: Any]) -> [CastMember] {
+        let raw = ((json["credits"] as? [String: Any])?["cast"] as? [Any]) ?? []
+        let sorted = raw.compactMap { $0 as? [String: Any] }
+            .sorted { (($0["order"] as? Int) ?? 999) < (($1["order"] as? Int) ?? 999) }
+        return sorted.prefix(30).compactMap { d in
+            guard let name = d["name"] as? String, !name.isEmpty else { return nil }
+            var character = d["character"] as? String
+            if character == nil, let roles = d["roles"] as? [[String: Any]] {
+                character = roles.first?["character"] as? String
+            }
+            var profile: URL? = nil
+            if let path = d["profile_path"] as? String, !path.isEmpty {
+                profile = URL(string: "https://image.tmdb.org/t/p/w185\(path)")
+            }
+            return CastMember(name: name, character: character, profileURL: profile)
+        }
     }
 
     /// v4 读取令牌是 JWT 形态（长串带点），走 Bearer 头；v3 Key 走 api_key 参数。

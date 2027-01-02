@@ -2392,6 +2392,7 @@ struct SeriesDetailView: View {
                             .padding(.horizontal, 16)
                     }
                     episodeSections
+                    castSection
                 }
                 }
                 .frame(width: contentWidth)
@@ -2920,6 +2921,51 @@ struct SeriesDetailView: View {
         return seasonNumbers.first ?? 1
     }
 
+    /// 演职人员（Sen 详情同式）：横排头像 + 名字 + 角色。
+    /// 数据来自作者接口 cast 字段或 TMDB credits 补充，无数据不显示、不造假。
+    @ViewBuilder private var castSection: some View {
+        if !meta.cast.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("演职人员").font(.system(size: 20, weight: .medium))
+                    .padding(.horizontal, 16)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(meta.cast) { member in
+                            VStack(alignment: .leading, spacing: 4) {
+                                CachedAsyncImage(url: member.profileURL) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    ZStack {
+                                        Color.secondary.opacity(0.18)
+                                        Image(systemName: "person.fill")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .frame(width: 96, height: 96)
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                                Text(member.name)
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(.primary).lineLimit(1)
+                                if let character = member.character, !character.isEmpty {
+                                    Text(character)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Text("演员")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(width: 96, alignment: .topLeading)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 14)
+        }
+    }
+
     private var episodeSections: some View {
         let season = effectiveSeason
         // 电影正片不分季：全部来源一组，标题「正片」，无季菜单/数字条
@@ -3127,9 +3173,6 @@ struct SeriesDetailView: View {
                     .font(.system(size: 13)).foregroundStyle(overviewColor)
                     .lineSpacing(2).lineLimit(2)
                     .frame(height: 36, alignment: .topLeading)
-                Text(group.map(\.label).filter { !$0.isEmpty }.joined(separator: " / "))
-                    .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
-                    .frame(height: 16, alignment: .topLeading)
             }
             .frame(width: cardWidth, alignment: .topLeading)
             .fixedSize(horizontal: false, vertical: true)
@@ -3262,6 +3305,7 @@ struct SeriesDetailView: View {
         if meta.score == nil { meta.score = extra.score }
         if meta.firstAirDate == nil { meta.firstAirDate = extra.firstAirDate }
         if meta.runtime == nil { meta.runtime = extra.runtime }
+        if meta.cast.isEmpty { meta.cast = extra.cast }
         if backdropEnabled, let backdrop = meta.backdropURL { await preloadBackdrop(backdrop) }
     }
 
