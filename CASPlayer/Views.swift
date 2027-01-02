@@ -132,6 +132,7 @@ struct ContentView: View {
         }
         .navigationViewStyle(.stack)
         .tint(.primary)
+        .onAppear { UITabBar.appearance().tintColor = .systemOrange }
         .preferredColorScheme(appearanceMode == "light" ? .light
                               : (appearanceMode == "dark" ? .dark : nil))
         .task { await state.refresh() }
@@ -175,17 +176,33 @@ enum FavoritesStore {
 struct PosterCard: View {
     let item: SeriesItem
 
+    /// Sen 式卡下副行：年份 · 集数（电影只露年份）
+    private var posterSubtitle: String {
+        var parts: [String] = []
+        if let year = item.year { parts.append(year) }
+        if item.mediaType != "movie", let count = item.episodeCount, count > 0 {
+            parts.append("\(count) 集")
+        }
+        return parts.isEmpty ? item.subtitle : parts.joined(separator: " · ")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            ZStack(alignment: .topTrailing) {
+            ZStack(alignment: .bottomTrailing) {
                 AdaptiveRemoteImage(url: item.posterURL, aspect: 2.0/3.0)
-                if let count = item.episodeCount {
-                    Text("\(count)")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.black.opacity(0.45), in: Capsule())
-                        .padding(5)
+                // Sen 式右下评分角标
+                if let score = item.score, score > 0 {
+                    HStack(spacing: 2) {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 8))
+                            .foregroundStyle(.orange)
+                        Text(String(format: "%.1f", score))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .padding(5)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -193,7 +210,7 @@ struct PosterCard: View {
                 .font(.system(size: 13))
                 .lineLimit(2)
                 .foregroundStyle(.primary)
-            Text(item.year ?? item.subtitle)
+            Text(posterSubtitle)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -559,6 +576,8 @@ struct CatalogView: View {
     @State private var seenRawIds: Set<String> = []
     @State private var lastPageSignature: String?
     @State private var noFreshPages = 0
+    /// 首页底色跟随轮播图氛围色（Sen 式），由 HomeHero 回报
+    @State private var heroTint: Color? = nil
 
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: hSizeClass == .regular ? 136 : 104), spacing: 12)]
@@ -606,8 +625,9 @@ struct CatalogView: View {
                     .padding(.bottom)
             }
         }
+        .scrollIndicators(.hidden)
         .scrollTopBar("首页")
-        .background(Color(uiColor: .systemBackground))
+        .background(heroTint ?? Color(uiColor: .systemBackground))
         .navigationTitle("首页")
         .navigationBarHidden(true)
         .ignoresSafeArea(edges: .top)
@@ -639,41 +659,20 @@ struct CatalogView: View {
 
     private static let homeCategories = ["国产剧", "欧美剧", "国漫", "日番", "华语电影", "欧美电影", "纪录片"]
 
-    /// 分类归组容错：接口标签可能带「集」后缀或别名（国产剧集/华语电影等），
-    /// 精确匹配会整行取不到。归一化后再分；标签全缺失时按大类兜底，
-    /// 保证首页永远有数据露，不因标签口径整页空白。
+    /// 分类归组：与我的媒体点进、资源库筛选共用 CategoryMap
+    /// 一套映射（接口给代码如 anime_cn），口径一致不乱分。
     private func normalizedCategory(_ item: SeriesItem) -> String? {
-        guard let raw = item.categoryLabel?.trimmingCharacters(in: .whitespaces),
-              !raw.isEmpty else { return nil }
-        if Self.homeCategories.contains(raw) { return raw }
-        let t = raw.hasSuffix("集") ? String(raw.dropLast()) : raw
-        if Self.homeCategories.contains(t) { return t }
-        if t.contains("纪录") { return "纪录片" }
-        if t.contains("国漫") || t.contains("国产动漫") { return "国漫" }
-        if t.contains("日番") || t.contains("日漫") || t.contains("番剧") { return "日番" }
-        if t.contains("动漫") || t.contains("动画") { return "国漫" }
-        if t.contains("电影") {
-            return (t.contains("欧美") || t.contains("外国") || t.contains("海外"))
-                ? "欧美电影" : "华语电影"
-        }
-        if t.contains("欧美") || t.contains("美剧") || t.contains("英剧") { return "欧美剧" }
-        if t.contains("国产") || t.contains("华语") || t.contains("大陆") { return "国产剧" }
-        return nil
+        item.displayCategory
     }
 
     private func items(in category: String) -> [SeriesItem] {
-        let matched = items.filter { normalizedCategory($0) == category }
-        if !matched.isEmpty { return matched }
-        // 标签口径完全对不上时大类兜底：电视剧→国产剧行、电影→华语电影行、
-        // 动漫→国漫行、纪录片→纪录片行，先保证有数据，再谈口径
-        switch category {
-        case "国产剧": return items.filter { $0.homeCategory == "电视剧" }
-        case "华语电影": return items.filter { $0.homeCategory == "电影" }
-        case "国漫": return items.filter { $0.homeCategory == "动漫" }
-        case "纪录片": return items.filter { $0.homeCategory == "纪录片" }
-        default: return []
-        }
+        items.filter { normalizedCategory($0) == category }
     }
+
+    /// 七类之外的真实分类（日韩剧/综艺/动画电影等）：有数据才露行，
+    /// 不硬塞进七类造成错分，也不让这些条目在首页消失。
+    private static let extraCategories = ["日韩剧", "动画电影", "综艺",
+                                          "儿童动漫", "其他动漫"]
 
     /// 继续观看：本地进度记录关联已加载目录/收藏条目；条目还没拉到
     /// 的先不露（没海报没片名不做假卡），后续分页拉到自动补上。
@@ -691,9 +690,9 @@ struct CatalogView: View {
     @ViewBuilder
     private var homeSections: some View {
         VStack(alignment: .leading, spacing: 22) {
-            HomeHero(items: Array(items.prefix(8)))
+            HomeHero(items: Array(items.prefix(8)), pageTint: $heroTint)
             if !continueEntries.isEmpty {
-                ContinueRow(entries: continueEntries)
+                ContinueRow(entries: continueEntries, state: state)
             }
             CategoryCards(categories: Self.homeCategories.map { cat in
                 let list = items(in: cat)
@@ -705,7 +704,15 @@ struct CatalogView: View {
             PosterRow(title: "最近更新", items: Array(items.prefix(20)),
                       count: items.count,
                       allItems: items, complete: !hasMore)
+            // 七类行全显示：还没加载到的类先露标题与数量，
+            // 随分页加载补齐，不整行消失
             ForEach(Self.homeCategories, id: \.self) { cat in
+                let list = items(in: cat)
+                PosterRow(title: cat, items: Array(list.prefix(20)),
+                          count: list.count,
+                          allItems: list, complete: !hasMore)
+            }
+            ForEach(Self.extraCategories, id: \.self) { cat in
                 let list = items(in: cat)
                 if !list.isEmpty {
                     PosterRow(title: cat, items: Array(list.prefix(20)),
@@ -713,6 +720,8 @@ struct CatalogView: View {
                               allItems: list, complete: !hasMore)
                 }
             }
+            // Sen 式底部统计胶囊：真实目录计数，拉全后准确
+            HomeStatsCapsules(items: items)
             // 边滑边加载哨兵：滑到首页底部续拉下一页，行与计数随之补全
             Color.clear.frame(height: 1)
                 .onAppear {
@@ -720,6 +729,8 @@ struct CatalogView: View {
                 }
         }
         .padding(.bottom, 8)
+        .background(heroTint ?? Color(uiColor: .systemBackground))
+        .animation(.easeInOut(duration: 0.6), value: heroTint)
     }
 
 // MARK: 首页组件（Emby 式：轮播/继续观看/我的媒体/分类行）
@@ -824,6 +835,8 @@ struct CatalogView: View {
 /// 不拉伸变形，容器比例接近海报比例只轻裁两侧、不裁主体人脸。
 struct HomeHero: View {
     let items: [SeriesItem]
+    /// 页面底色回报给首页：整页跟随轮播氛围色（Sen 式）
+    @Binding var pageTint: Color?
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @State private var index = 0
@@ -835,21 +848,29 @@ struct HomeHero: View {
 
     private var heroHeight: CGFloat {
         let screen = UIScreen.main.bounds.height
-        if hSizeClass == .regular { return min(700, max(580, screen * 0.64)) }
-        return min(660, max(520, screen * 0.68))
+        if hSizeClass == .regular { return min(640, max(540, screen * 0.58)) }
+        return min(600, max(480, screen * 0.62))
     }
 
     private var current: SeriesItem? {
         items.indices.contains(index) ? items[index] : items.first
     }
 
-    /// 页面底色跟随当前轮播图主色调（Sen 式）：取图平均色压暗，
-    /// 浅色模式只轻染，避免整页变色过重。
-    private var pageTint: Color {
+    /// 当前轮播图氛围底色（Sen 式）：平均色向白/黑大幅混合成
+    /// 不透明浅/深底，整页跟随，渐变融进此色无硬边。
+    private var tintColor: Color {
         guard let item = current, let tint = tints[item.id] else {
             return Color(uiColor: .systemBackground)
         }
-        return colorScheme == .dark ? tint.opacity(0.55) : tint.opacity(0.22)
+        return colorScheme == .dark
+            ? tint.blended(toward: .black, fraction: 0.78)
+            : tint.blended(toward: .white, fraction: 0.84)
+    }
+
+    /// 文字压在浅/深氛围底上：浅底深字、深底白字（Sen 浅底深字）
+    private var heroText: Color { colorScheme == .dark ? .white : .black }
+    private var heroSubText: Color {
+        colorScheme == .dark ? .white.opacity(0.85) : .black.opacity(0.62)
     }
 
     var body: some View {
@@ -906,8 +927,8 @@ struct HomeHero: View {
                 HStack(spacing: 5) {
                     ForEach(items.indices, id: \.self) { i in
                         Circle()
-                            .fill(i == index ? Color.white
-                                             : Color.white.opacity(0.4))
+                            .fill(i == index ? heroText
+                                             : heroText.opacity(0.35))
                             .frame(width: 6, height: 6)
                             .animation(.easeInOut(duration: 0.25), value: index)
                     }
@@ -916,7 +937,7 @@ struct HomeHero: View {
             }
         }
         .frame(height: heroHeight)
-        .background(pageTint)
+        .background(tintColor)
         .animation(.easeInOut(duration: 0.6), value: index)
         .clipped()
         .onReceive(timer) { _ in
@@ -926,6 +947,8 @@ struct HomeHero: View {
         .onChange(of: items.count) { count in
             if index >= count { index = 0 }
         }
+        .onChange(of: index) { _ in pageTint = tintColor }
+        .onAppear { pageTint = tintColor }
         .task(id: items.map(\.id).joined(separator: ",")) {
             await loadBackdrops()
             await loadTints()
@@ -953,39 +976,38 @@ struct HomeHero: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
-            // 下半部渐变融进跟随图片色调的底色
+            // 下半部渐变融进氛围底色：从图面平滑过渡到整页底色，
+            // 无硬边（Sen 首页同款观感）
             LinearGradient(
                 stops: [
-                    .init(color: .black.opacity(0.30), location: 0),
-                    .init(color: .clear, location: 0.26),
-                    .init(color: .clear, location: 0.46),
-                    .init(color: (tints[item.id] ?? .black).opacity(0.72),
-                          location: 0.80),
-                    .init(color: pageTint, location: 1.0),
+                    .init(color: .black.opacity(0.28), location: 0),
+                    .init(color: .clear, location: 0.24),
+                    .init(color: .clear, location: 0.42),
+                    .init(color: tintColor.opacity(0.55), location: 0.66),
+                    .init(color: tintColor.opacity(0.92), location: 0.84),
+                    .init(color: tintColor, location: 1.0),
                 ],
                 startPoint: .top, endPoint: .bottom)
             VStack(spacing: 7) {
                 Text(item.title)
-                    .font(.system(size: 32, weight: .bold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(heroText)
                     .lineLimit(1).minimumScaleFactor(0.65)
-                Text(heroSubtitle(item))
+                heroSubtitleText(item)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.94))
-                    .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+                    .foregroundStyle(heroSubText)
                     .lineLimit(1)
                 if let overview = overviews[item.id], !overview.isEmpty {
                     Text(overview)
                         .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.88))
-                        .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
-                        .lineLimit(1).truncationMode(.tail)
+                        .lineSpacing(3)
+                        .foregroundStyle(heroSubText)
+                        .lineLimit(2).truncationMode(.tail)
                 }
             }
             .multilineTextAlignment(.center)
-            .padding(.horizontal, 30)
-            .padding(.bottom, 40)
+            .padding(.horizontal, 38)
+            .padding(.bottom, 42)
         }
     }
 
@@ -1010,16 +1032,21 @@ struct HomeHero: View {
                   let avg = img.averageColor else { continue }
             tints[item.id] = Color(uiColor: avg)
         }
+        pageTint = tintColor
     }
 
-    private func heroSubtitle(_ item: SeriesItem) -> String {
+    @ViewBuilder
+    private func heroSubtitleText(_ item: SeriesItem) -> Text {
         var parts: [String] = []
-        if let score = item.score, score > 0 {
-            parts.append(String(format: "★ %.1f", score))
-        }
         if let year = item.year { parts.append(year) }
-        parts.append(item.categoryLabel ?? item.homeCategory)
-        return parts.joined(separator: " · ")
+        if let cat = item.displayCategory { parts.append(cat) }
+        let tail = parts.joined(separator: " · ")
+        if let score = item.score, score > 0 {
+            return Text("★ ").foregroundColor(.orange)
+                + Text(String(format: "%.1f", score))
+                + Text(tail.isEmpty ? "" : " · \(tail)")
+        }
+        return Text(tail)
     }
 }
 
@@ -1040,17 +1067,44 @@ extension UIImage {
     }
 }
 
+extension Color {
+    /// 向目标色混合（UIColor 分量），氛围底色生成用。
+    func blended(toward target: Color, fraction: Double) -> Color {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        UIColor(self).getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        UIColor(target).getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        return Color(red: Double(r1 + (r2 - r1) * fraction),
+                     green: Double(g1 + (g2 - g1) * fraction),
+                     blue: Double(b1 + (b2 - b1) * fraction))
+    }
+}
+
 /// 继续观看横卡：本地进度，剩余时间+季集+进度条，点进详情续播。
 struct ContinueRow: View {
     let entries: [(item: SeriesItem, record: ProgressStore.Record,
                    last: ProgressStore.LastPlayed?)]
+    @ObservedObject var state: AppState
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("继续观看")
-                .font(.system(size: 18, weight: .semibold))
+            NavigationLink(destination: RecordsView(state: state)) {
+                HStack {
+                    Text("继续观看")
+                        .font(.system(size: 18, weight: .semibold))
+                    Spacer()
+                    Text("\(entries.count)")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .foregroundStyle(.primary)
                 .padding(.horizontal, 16)
+            }
+            .buttonStyle(.plain)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(entries, id: \.item.id) { entry in
@@ -1145,8 +1199,8 @@ struct CategoryCards: View {
                             ZStack(alignment: .bottomTrailing) {
                                 Image(coverName(cat.name))
                                     .resizable().scaledToFill()
-                                    .frame(width: hSizeClass == .regular ? 300 : 230,
-                                           height: hSizeClass == .regular ? 169 : 129)
+                                    .frame(width: hSizeClass == .regular ? 240 : 176,
+                                           height: hSizeClass == .regular ? 135 : 99)
                                     .clipped()
                                 Text("\(cat.count)")
                                     .font(.system(size: 13, weight: .semibold))
@@ -1184,14 +1238,12 @@ struct PosterRow: View {
                                                          complete: complete)) {
                 HStack {
                     Text(title).font(.system(size: 18, weight: .semibold))
+                    Spacer()
                     if let count {
                         Text("\(count)")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 15))
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(Color.secondary.opacity(0.12), in: Capsule())
                     }
-                    Spacer()
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
@@ -1200,6 +1252,12 @@ struct PosterRow: View {
                 .padding(.horizontal, 16)
             }
             .buttonStyle(.plain)
+            if items.isEmpty {
+                Text(complete ? "暂无" : "加载中…")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(items) { item in
@@ -1213,6 +1271,45 @@ struct PosterRow: View {
                 .padding(.horizontal, 16)
             }
         }
+    }
+}
+
+/// 首页底部统计胶囊（Sen 同款观感）：电影/节目/集数，
+/// 数字渐变色，全部由已加载目录真实计数，拉全后准确。
+struct HomeStatsCapsules: View {
+    let items: [SeriesItem]
+
+    private var movieCount: Int { items.filter { $0.mediaType == "movie" }.count }
+    private var showCount: Int { items.count - movieCount }
+    private var episodeTotal: Int {
+        items.reduce(0) { $0 + ($1.mediaType == "movie" ? 1 : max($1.episodeCount ?? 0, 0)) }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            capsule("电影", movieCount, [.orange, .pink])
+            capsule("节目", showCount, [.purple, .blue])
+            capsule("集数", episodeTotal, [.teal, .green])
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+    }
+
+    private func capsule(_ label: String, _ value: Int,
+                         _ colors: [Color]) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(value.formatted())
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(LinearGradient(colors: colors,
+                                                startPoint: .leading,
+                                                endPoint: .trailing))
+        }
+        .padding(.horizontal, 14).padding(.vertical, 9)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
     }
 }
 
@@ -2217,7 +2314,7 @@ struct SeriesDetailView: View {
             .font(.system(size: 15, weight: .medium)).foregroundStyle(.primary.opacity(0.85))
             let genreLine = !meta.genres.isEmpty
                 ? meta.genres.joined(separator: "  ")
-                : (meta.category ?? "")
+                : (CategoryMap.name(for: meta.category) ?? "")
             if !genreLine.isEmpty {
                 Text(genreLine)
                     .font(.system(size: 15)).foregroundStyle(.secondary)
@@ -3408,15 +3505,14 @@ struct LibraryView: View {
     @State private var hasMore = true
     @State private var loading = false
     @State private var filter: String? = nil
-    private static let cats = ["国产剧", "欧美剧", "国漫", "日番",
-                               "华语电影", "欧美电影", "纪录片"]
+    private static let cats = ["国产剧", "欧美剧", "日韩剧", "国漫", "日番",
+                               "华语电影", "欧美电影", "动画电影", "纪录片", "综艺"]
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: hSizeClass == .regular ? 136 : 104), spacing: 12)]
     }
     private var shown: [SeriesItem] {
         guard let filter else { return items }
-        return items.filter { ($0.categoryLabel ?? "") == filter
-            || (($0.categoryLabel ?? "").hasPrefix(filter)) }
+        return items.filter { $0.displayCategory == filter }
     }
 
     var body: some View {
@@ -3544,7 +3640,7 @@ struct RecordsView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.title).lineLimit(1)
-                Text([item.year, item.categoryLabel].compactMap { $0 }
+                Text([item.year, item.displayCategory].compactMap { $0 }
                         .joined(separator: " · "))
                     .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
