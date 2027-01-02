@@ -79,15 +79,81 @@ struct SeriesItem: Identifiable, Hashable, Codable {
     /// 目录接口评分（vote_average/score/rating，接口给了才有）；首页轮播展示。
     var score: Double? = nil
 
-    /// 首页大分类：分类标签归组，标签缺失时按 media_type 兜底。
+    /// 分类中文名：接口 category/category_label 给的是代码
+    /// （如 anime_cn），绝不把原始代码显示给用户。映射表来自
+    /// 作者安卓包实证的代码全集；认不出的返回 nil 不乱分。
+    var displayCategory: String? { CategoryMap.name(for: categoryLabel) }
+
+    /// 首页大分类：按中文分类归组，标签缺失时按 media_type 兜底。
     var homeCategory: String {
-        switch categoryLabel {
-        case "国产剧", "欧美剧", "电视剧": return "电视剧"
-        case "国漫", "日番", "动漫": return "动漫"
-        case "华语电影", "欧美电影", "电影": return "电影"
+        switch displayCategory {
+        case "国产剧", "欧美剧", "日韩剧": return "电视剧"
+        case "国漫", "日番", "儿童动漫", "其他动漫": return "动漫"
+        case "华语电影", "欧美电影", "动画电影": return "电影"
         case "纪录片": return "纪录片"
+        case "综艺": return "综艺"
         default: return mediaType == "movie" ? "电影" : "电视剧"
         }
+    }
+}
+
+/// 作者池分类代码全集（安卓包 dex 实证）→ 中文名。
+/// 首页归组、我的媒体点进、资源库筛选、轮播副标题全部共用
+/// 这一套，口径一致，不再出现卡片有数点进没数据。
+enum CategoryMap {
+    static let table: [String: String] = [
+        "drama_cn": "国产剧",
+        "drama_west": "欧美剧",
+        "drama_jpkr": "日韩剧",
+        "anime_cn": "国漫",
+        "anime_jp": "日番",
+        "anime_kids": "儿童动漫",
+        "anime_other": "其他动漫",
+        "movie_zh": "华语电影",
+        "movie_foreign": "欧美电影",
+        "movie_animation": "动画电影",
+        "tv_documentary": "纪录片",
+        "tv_variety": "综艺",
+        // 接口也可能直接给中文名/别名，一并认
+        "国产剧": "国产剧", "国产剧集": "国产剧",
+        "欧美剧": "欧美剧", "欧美剧集": "欧美剧",
+        "日韩剧": "日韩剧", "日韩剧集": "日韩剧", "韩剧": "日韩剧",
+        "国漫": "国漫", "国产动漫": "国漫",
+        "日番": "日番", "日漫": "日番",
+        "儿童": "儿童动漫", "儿童动漫": "儿童动漫",
+        "其他动漫": "其他动漫",
+        "华语电影": "华语电影", "国产电影": "华语电影",
+        "欧美电影": "欧美电影", "外语电影": "欧美电影",
+        "动画电影": "动画电影", "动漫电影": "动画电影",
+        "纪录片": "纪录片",
+        "综艺": "综艺",
+    ]
+
+    static func name(for raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespaces),
+              !raw.isEmpty else { return nil }
+        if let hit = table[raw] ?? table[raw.lowercased()] { return hit }
+        // 未知代码按词根容错，认不出返回 nil，绝不显示原始代码
+        let t = raw.lowercased()
+        if t.contains("documentary") || t.contains("纪录") { return "纪录片" }
+        if t.contains("variety") || t.contains("综艺") { return "综艺" }
+        if t.contains("anime") || t.contains("动漫") || t.contains("动画") {
+            if t.contains("movie") || t.contains("电影") { return "动画电影" }
+            if t.contains("jp") || t.contains("ja") || t.contains("日") { return "日番" }
+            if t.contains("kid") || t.contains("儿童") { return "儿童动漫" }
+            if t.contains("cn") || t.contains("国") { return "国漫" }
+            return "其他动漫"
+        }
+        if t.contains("movie") || t.contains("film") || t.contains("电影") {
+            return (t.contains("zh") || t.contains("cn") || t.contains("华语")
+                    || t.contains("国产")) ? "华语电影" : "欧美电影"
+        }
+        if t.contains("drama") || t.contains("tv") || t.contains("剧") {
+            if t.contains("jpkr") || t.contains("kr") || t.contains("韩") { return "日韩剧" }
+            if t.contains("west") || t.contains("欧美") { return "欧美剧" }
+            if t.contains("cn") || t.contains("国产") { return "国产剧" }
+        }
+        return nil
     }
 }
 
@@ -708,7 +774,7 @@ actor CasPool {
             } else if let c = int(d, ["episodes_with_source", "episode_count", "total_episodes"]) {
                 parts.append("\(c) 集")
             }
-            if let cat = str(d, ["category_label"]) { parts.append(cat) }
+            if let cat = CategoryMap.name(for: str(d, ["category_label", "category"])) { parts.append(cat) }
             var item = SeriesItem(id: rawId, tmdbId: tmdb, title: title, posterURL: poster,
                               subtitle: parts.joined(separator: " · "),
                               episodeCount: int(d, ["episodes_with_source", "episode_count", "total_episodes"]),
