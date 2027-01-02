@@ -2,7 +2,6 @@ import SwiftUI
 import Combine
 import AVKit
 import UIKit
-import CoreImage
 
 @MainActor
 final class AppState: ObservableObject {
@@ -745,28 +744,8 @@ struct CatalogView: View {
                     if hasMore, !loading { Task { await loadNext() } }
                 }
         }
-        // 背景：底层实色 currentBackground 与轮播底边同色，上层系统
-        // 底色从透明渐入，顶部 90pt 保持纯氛围色再开始变淡，
-        // 衔接处与轮播底部严格同色、无跳变（逐页无痕）。
-        .background(
-            ZStack(alignment: .top) {
-                currentBackground
-                VStack(spacing: 0) {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: .clear, location: 0.09),
-                            .init(color: Color(uiColor: .systemBackground)
-                                    .opacity(0.55), location: 0.45),
-                            .init(color: Color(uiColor: .systemBackground),
-                                  location: 1.0),
-                        ],
-                        startPoint: .top, endPoint: .bottom)
-                        .frame(height: 1000)
-                    Color(uiColor: .systemBackground)
-                }
-            }
-        )
+        // 背景只有一份：页面 currentBackground，
+        // 轮播以下不再叠第二层渐变底。
     }
 
 // MARK: 首页组件（Emby 式：轮播/继续观看/我的媒体/分类行）
@@ -1034,14 +1013,16 @@ struct HomeHero: View {
             // 不随页走，最后 15% 纯页面底色，高度多 2pt 向下
             // 溢出盖住交界防亚像素缝；终点色与下方区域背景
             // 同一 currentBackground，严格同色无界线。
+            // 共用唯一渐变遮罩（home11 结构）：双海报只图片
+            // 交叉淡入，遮罩只有一份不随页淡入，终点引用
+            // 同一 currentBackground，背景只有一份。
             LinearGradient(
                 stops: [
-                    .init(color: .black.opacity(0.28), location: 0),
-                    .init(color: .clear, location: 0.24),
-                    .init(color: .clear, location: 0.45),
-                    .init(color: activeTint.opacity(0.55), location: 0.72),
-                    .init(color: activeTint, location: 0.86),
-                    .init(color: activeTint, location: 1.0),
+                    .init(color: .clear, location: 0),
+                    .init(color: .clear, location: 0.28),
+                    .init(color: currentBackground.opacity(0.25), location: 0.48),
+                    .init(color: currentBackground.opacity(0.75), location: 0.72),
+                    .init(color: currentBackground, location: 1.0),
                 ],
                 startPoint: .top, endPoint: .bottom)
                 .frame(width: bleedWidth, height: bleedHeight + 2)
@@ -1182,7 +1163,6 @@ struct HomeHero: View {
         // 位置以轮播底边为准不变
         .frame(height: heroHeight, alignment: .bottom)
         .frame(maxWidth: .infinity)
-        .background(activeTint)
         .ignoresSafeArea(edges: [.top, .leading, .trailing])
         .onReceive(timer) { _ in
             guard items.count > 1, dragX == 0 else { return }
@@ -1227,17 +1207,6 @@ struct HomeHero: View {
                     }
                 }
                 .clipped()
-                // 图片层底部羽化（home9 消底边）：72% 起渐隐到
-                // 透明，露出下方同色氛围底，与固定遮罩叠加后
-                // 轮播底边无硬线。
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .white, location: 0),
-                            .init(color: .white, location: 0.72),
-                            .init(color: .clear, location: 1.0),
-                        ],
-                        startPoint: .top, endPoint: .bottom))
         }
         .frame(width: bleedWidth, height: bleedHeight)
         .clipped()
@@ -1519,7 +1488,7 @@ struct HomeStatsCapsules: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             capsule("电影", movieCount, [.orange, .pink])
             capsule("节目", showCount, [.purple, .blue])
             capsule("集数", episodeTotal, [.teal, .green])
@@ -1531,17 +1500,17 @@ struct HomeStatsCapsules: View {
 
     private func capsule(_ label: String, _ value: Int,
                          _ colors: [Color]) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             Text(label)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
             Text(complete ? value.formatted() : "···")
-                .font(.system(size: 16, weight: .bold))
+                .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(LinearGradient(colors: colors,
                                                 startPoint: .leading,
                                                 endPoint: .trailing))
         }
-        .padding(.horizontal, 14).padding(.vertical, 9)
+        .padding(.horizontal, 10).padding(.vertical, 6)
         .background(Color.primary.opacity(0.06), in: Capsule())
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
     }
@@ -1649,33 +1618,6 @@ struct PosterBackgroundView: View {
         .mask(fadeMask)
         .overlay(scrim.frame(width: width, height: height))
         .animation(.easeInOut(duration: 0.35), value: imageHeight)
-    }
-}
-
-extension UIImage {
-    /// Core Image CIAreaAverage 取图片底部 fraction 区域平均色。
-    /// CIImage 坐标原点左下，底部条带 y=0。
-    func bottomAverageColor(fraction: CGFloat) -> UIColor? {
-        guard let cg = cgImage else { return nil }
-        let ci = CIImage(cgImage: cg)
-        let extent = ci.extent
-        let strip = CGRect(x: extent.minX, y: extent.minY,
-                           width: extent.width,
-                           height: extent.height * fraction)
-        guard let filter = CIFilter(name: "CIAreaAverage",
-                                    parameters: [kCIInputImageKey: ci,
-                                                 kCIInputExtentKey: CIVector(cgRect: strip)]),
-              let output = filter.outputImage else { return nil }
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let context = CIContext(options: [.workingColorSpace: NSNull()])
-        context.render(output,
-                       toBitmap: &pixel, rowBytes: 4,
-                       bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                       format: .RGBA8,
-                       colorSpace: CGColorSpaceCreateDeviceRGB())
-        return UIColor(red: CGFloat(pixel[0]) / 255,
-                       green: CGFloat(pixel[1]) / 255,
-                       blue: CGFloat(pixel[2]) / 255, alpha: 1)
     }
 }
 
@@ -2430,15 +2372,30 @@ struct SeriesDetailView: View {
             : blended(tintColor, toward: .black, 0.42).opacity(0.78)
     }
 
-    /// 从海报底部 18% 提取平均色（Core Image CIAreaAverage）：
-    /// 背景色取自海报下沿实际色调，渐变终点与之同源融合。
-    /// 预加载拿到图即提取，与背景同动画事务更新。
+    /// 从海报提取主色：缩到 24x24 饱和度加权平均，
+    /// 预加载拿到图即提取，与背景同动画更新。
     private func extractTint(from image: UIImage) {
-        guard let avg = image.bottomAverageColor(fraction: 0.18) else { return }
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        avg.getRed(&r, green: &g, blue: &b, alpha: &a)
+        guard let cg = image.cgImage else { return }
+        let side = 24
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let ctx = CGContext(data: &pixels, width: side, height: side,
+                                  bitsPerComponent: 8, bytesPerRow: side * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var r = 0.0, g = 0.0, b = 0.0, w = 0.0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let pr = Double(pixels[i]) / 255, pg = Double(pixels[i + 1]) / 255
+            let pb = Double(pixels[i + 2]) / 255
+            let mx = max(pr, pg, pb), mn = min(pr, pg, pb)
+            let lum = 0.299 * pr + 0.587 * pg + 0.114 * pb
+            let weight = (0.45 + (mx - mn) * 1.1) * (1.15 - lum * 0.5)
+            r += pr * weight; g += pg * weight; b += pb * weight; w += weight
+        }
+        guard w > 0 else { return }
         withAnimation(.easeInOut(duration: 0.5)) {
-            tintRGB = (Double(r), Double(g), Double(b))
+            tintRGB = (r / w, g / w, b / w)
         }
     }
 
