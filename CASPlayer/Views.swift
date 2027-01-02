@@ -702,20 +702,20 @@ struct CatalogView: View {
         VStack(alignment: .leading, spacing: 0) {
             if !continueEntries.isEmpty {
                 ContinueRow(entries: continueEntries, state: state)
-                    .padding(.top, 22)
+                    .padding(.top, 12)
             }
             CategoryCards(categories: Self.homeCategories.map { cat in
                 let list = items(in: cat)
                 return (name: cat, count: list.count,
                         items: list, complete: catalogComplete)
             })
-            .padding(.top, 22)
+            .padding(.top, 12)
             // 最近更新：目录接口默认顺序前列（接口没给上架时间字段，
             // 排序口径以服务端默认顺序为准，不冒充入库时间）
             PosterRow(title: "最近更新", items: Array(items.prefix(20)),
                       count: items.count,
                       allItems: items, complete: catalogComplete)
-                .padding(.top, 22)
+                .padding(.top, 12)
             // 七类行全显示：还没加载到的类先露标题与数量，
             // 随分页加载补齐，不整行消失
             ForEach(Self.homeCategories, id: \.self) { cat in
@@ -723,7 +723,7 @@ struct CatalogView: View {
                 PosterRow(title: cat, items: Array(list.prefix(20)),
                           count: list.count,
                           allItems: list, complete: catalogComplete)
-                    .padding(.top, 22)
+                    .padding(.top, 12)
             }
             ForEach(Self.extraCategories, id: \.self) { cat in
                 let list = items(in: cat)
@@ -731,12 +731,12 @@ struct CatalogView: View {
                     PosterRow(title: cat, items: Array(list.prefix(20)),
                               count: list.count,
                               allItems: list, complete: catalogComplete)
-                        .padding(.top, 22)
+                        .padding(.top, 12)
                 }
             }
             // Sen 式底部统计胶囊：全量总数，拉全前占位不跳数
             HomeStatsCapsules(items: items, complete: true)
-                .padding(.top, 22)
+                .padding(.top, 12)
             // 边滑边加载哨兵：滑到首页底部续拉下一页，行与计数随之补全
             Color.clear.frame(height: 1)
                 .onAppear {
@@ -1332,7 +1332,7 @@ struct ContinueRow: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             NavigationLink(destination: RecordsView(state: state)) {
                 HStack {
                     Text("继续观看")
@@ -1430,7 +1430,7 @@ struct CategoryCards: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("我的媒体")
                 .font(.system(size: 18, weight: .semibold))
                 .padding(.horizontal, 16)
@@ -1469,7 +1469,7 @@ struct PosterRow: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             NavigationLink(destination: CategoryGridView(title: title, items: allItems,
                                                          complete: complete)) {
                 HStack {
