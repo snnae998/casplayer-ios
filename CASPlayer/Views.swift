@@ -1639,57 +1639,73 @@ struct PosterBackgroundView: View {
     let imageHeight: CGFloat
     let background: Color
 
-    /// Sen 式遮罩渐隐（home12）：清晰图下半 alpha 渐隐，
-    /// 露出整页模糊底（同一张图），人物下半参与渐隐，
-    /// 不叠实色 scrim，像素同源无分界。
-    private var fadeMask: LinearGradient {
+    /// 清晰图渐隐（home15）：显示范围延伸到剧名位置，图到剧名处
+    /// 才融进背景。清晰层从约三成高开始极缓渐隐，到剧名下方
+    /// （约七成二）才归零，渐隐带拉长到两百余点，无横向痕迹。
+    private var clearFadeMask: LinearGradient {
         LinearGradient(
             stops: [
                 .init(color: .white, location: 0),
-                .init(color: .white, location: 0.42),
-                .init(color: .white.opacity(0.72), location: 0.62),
-                .init(color: .white.opacity(0.38), location: 0.80),
-                .init(color: .white.opacity(0.12), location: 0.93),
+                .init(color: .white, location: 0.30),
+                .init(color: .white.opacity(0.88), location: 0.42),
+                .init(color: .white.opacity(0.62), location: 0.54),
+                .init(color: .white.opacity(0.34), location: 0.64),
+                .init(color: .white.opacity(0.12), location: 0.70),
+                .init(color: .clear, location: 0.74)
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
+    }
+
+    /// 同图模糊层渐隐：与清晰图同框同位同裁切，清晰层淡出时
+    /// 露出的是同一像素的模糊版（像素同源，无错位痕迹）；
+    /// 模糊层再向下长距离渐隐到页面底，剧名/评分/按钮都压在
+    /// 这段氛围色上，最后在容器底边恰好归零。
+    private var blurFadeMask: LinearGradient {
+        LinearGradient(
+            stops: [
+                .init(color: .white, location: 0),
+                .init(color: .white, location: 0.52),
+                .init(color: .white.opacity(0.78), location: 0.68),
+                .init(color: .white.opacity(0.45), location: 0.82),
+                .init(color: .white.opacity(0.16), location: 0.93),
                 .init(color: .clear, location: 1.0)
             ],
             startPoint: .top, endPoint: .bottom
         )
     }
 
-    /// 图片按宽 scaledToFit 后的实际显示高度。home13 硬边根因：
-    /// 横版图实际高度（如 16:9 约 0.56 倍宽）远小于遮罩容器
-    /// （imageHeight+110，约 0.88 倍宽+110），遮罩在图片底边处
-    /// 还剩约八成不透明，图片先结束、渐隐没走完，底边硬切。
-    /// 遮罩必须与图片实际高度严格同高，渐隐在图片底边恰好归零。
-    private var displayHeight: CGFloat {
-        if let backdropImage, backdropImage.size.width > 0 {
-            return contentWidth * backdropImage.size.height / backdropImage.size.width
-        }
-        return imageHeight
-    }
-
     var body: some View {
-        let height = max(imageHeight + 110, displayHeight)
-        Group {
+        // 容器比标题占位高出一截：清晰图 scaledToFill 铺满整个
+        // 容器（显示范围明显加大、延伸到剧名处），不再按宽
+        // scaledToFit 只占上半截、下方留一整块淡色空白。
+        let height = imageHeight + 95
+        ZStack(alignment: .top) {
             if let backdropImage {
+                // 模糊底：与清晰图同一张图、同一框、同一裁切位置
                 Image(uiImage: backdropImage)
-                    .resizable().scaledToFit()
-                    .frame(width: contentWidth, alignment: .top)
+                    .resizable().scaledToFill()
+                    .frame(width: contentWidth, height: height)
+                    .clipped()
+                    .blur(radius: 30)
+                    .mask(blurFadeMask.frame(width: contentWidth, height: height))
+                // 清晰图：同框同位，长渐隐到剧名处融进模糊底
+                Image(uiImage: backdropImage)
+                    .resizable().scaledToFill()
+                    .frame(width: contentWidth, height: height)
+                    .clipped()
+                    .mask(clearFadeMask.frame(width: contentWidth, height: height))
                     .transition(.opacity)
             } else {
                 CachedAsyncImage(url: posterURL) { image in
-                    image.resizable().scaledToFit()
+                    image.resizable().scaledToFill()
                 } placeholder: { Color.clear }
-                .frame(width: contentWidth, alignment: .top)
+                .frame(width: contentWidth, height: height)
+                .clipped()
+                .mask(clearFadeMask.frame(width: contentWidth, height: height))
             }
         }
         .frame(width: width, height: height, alignment: .top)
-        // 遮罩只罩图片实际高度并顶对齐，底边 alpha 恰好为 0
-        .mask(
-            fadeMask
-                .frame(width: width, height: displayHeight)
-                .frame(width: width, height: height, alignment: .top)
-        )
         .animation(.easeInOut(duration: 0.35), value: imageHeight)
     }
 }
@@ -2392,7 +2408,7 @@ struct SeriesDetailView: View {
     /// 系统底罩纵向渐变顶部0、到头图渐隐终点达全值。
     private func detailBlurBackground(width: CGFloat, height: CGFloat) -> some View {
         let contentWidth = min(width, 760)
-        let fadeEnd = min(max((backdropImageHeight(width: contentWidth) + 110)
+        let fadeEnd = min(max((backdropImageHeight(width: contentWidth) + 95)
                               / max(height, 1), 0.45), 0.9)
         return ZStack(alignment: .top) {
             detailBackground
@@ -2418,10 +2434,10 @@ struct SeriesDetailView: View {
                     .init(color: Color(uiColor: .systemBackground).opacity(0),
                           location: 0),
                     .init(color: Color(uiColor: .systemBackground)
-                            .opacity(colorScheme == .dark ? 0.48 : 0.50),
+                            .opacity(colorScheme == .dark ? 0.44 : 0.42),
                           location: fadeEnd),
                     .init(color: Color(uiColor: .systemBackground)
-                            .opacity(colorScheme == .dark ? 0.48 : 0.50),
+                            .opacity(colorScheme == .dark ? 0.44 : 0.42),
                           location: 1)
                 ],
                 startPoint: .top, endPoint: .bottom)
@@ -2515,17 +2531,18 @@ struct SeriesDetailView: View {
         }
     }
 
-    /// 背景容器高度：横版图维持饱满高度区间（至少 width * 0.88），
-    /// 让标题、按钮和底部卡片落在合适位置；竖版海报封顶 1.02 倍宽。
+    /// 背景容器高度（home15 加大显示范围）：横版图不再只按宽
+    /// 占 0.56 倍宽一小截，目标高度至少 0.98 倍宽，清晰图
+    /// scaledToFill 铺满并延伸到剧名位置渐隐；竖版封顶 1.08 倍宽。
     private func backdropImageHeight(width: CGFloat) -> CGFloat {
         let img = backdropImage ?? posterImage
             ?? ImageDiskCache.memoryImage(meta.posterURL ?? item.posterURL)
-        guard let img, img.size.height > 0 else { return width * 0.98 }
+        guard let img, img.size.height > 0 else { return width * 1.02 }
         let aspect = img.size.width / img.size.height
         if aspect >= 1 {
-            return max(width / aspect, width * 0.88)
+            return min(max(width / aspect * 1.45, width * 0.98), width * 1.10)
         }
-        return min(width * 1.02, width / aspect)
+        return min(width * 1.08, width / aspect)
     }
 
     /// 沉浸背景：独立 PosterBackgroundView 组件（详情/共用），
