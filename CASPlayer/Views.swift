@@ -618,7 +618,7 @@ struct CatalogView: View {
         .scrollTopBar("首页")
         .background((heroTint ?? Color(uiColor: .systemBackground))
             .ignoresSafeArea(edges: .top))
-        .animation(.easeInOut(duration: 0.7), value: heroTint)
+        // 底色由滑动插值逐帧驱动，不再叠加动画延迟
         .navigationTitle("首页")
         .navigationBarHidden(true)
         .ignoresSafeArea(edges: .top)
@@ -683,6 +683,19 @@ struct CatalogView: View {
     private var homeSections: some View {
         VStack(alignment: .leading, spacing: 0) {
             HomeHero(items: Array(items.prefix(8)), pageTint: $heroTint)
+            belowHeroSections
+        }
+        .padding(.bottom, 8)
+    }
+
+    /// 轮播以下区块：背景渐变从轮播底边起算，起始色与轮播
+    /// 底部渐变终点严格同色（同一 heroTint 实色），向下才
+    /// 慢慢融回系统底色，衔接处颜色连续无界线（home6 痕迹
+    /// 根因：旧渐变从轮播顶部起算 1100pt，到轮播底边已
+    /// 半透明，叠加出一条色差带）。
+    @ViewBuilder
+    private var belowHeroSections: some View {
+        VStack(alignment: .leading, spacing: 0) {
             if !continueEntries.isEmpty {
                 ContinueRow(entries: continueEntries, state: state)
                     .padding(.top, 22)
@@ -726,22 +739,27 @@ struct CatalogView: View {
                     if hasMore, !loading { Task { await loadNext() } }
                 }
         }
-        .padding(.bottom, 8)
-        // 氛围底色向下延伸：轮播下整段带图片色调，越下越淡
-        // 融回系统底色，不断层不留白块（我的媒体区同色延续）
+        // 背景：底层实色 heroTint 与轮播底边同色，上层系统
+        // 底色从透明渐入，顶部 90pt 保持纯氛围色再开始变淡，
+        // 衔接处与轮播底部严格同色、无跳变（逐页无痕）。
         .background(
-            VStack(spacing: 0) {
-                LinearGradient(
-                    stops: [
-                        .init(color: heroTint ?? Color(uiColor: .systemBackground), location: 0),
-                        .init(color: (heroTint ?? Color(uiColor: .systemBackground)).opacity(0.55), location: 0.45),
-                        .init(color: Color(uiColor: .systemBackground), location: 1.0),
-                    ],
-                    startPoint: .top, endPoint: .bottom)
-                    .frame(height: 1100)
-                Color(uiColor: .systemBackground)
+            ZStack(alignment: .top) {
+                heroTint ?? Color(uiColor: .systemBackground)
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .clear, location: 0.09),
+                            .init(color: Color(uiColor: .systemBackground)
+                                    .opacity(0.55), location: 0.45),
+                            .init(color: Color(uiColor: .systemBackground),
+                                  location: 1.0),
+                        ],
+                        startPoint: .top, endPoint: .bottom)
+                        .frame(height: 1000)
+                    Color(uiColor: .systemBackground)
+                }
             }
-            .animation(.easeInOut(duration: 0.7), value: heroTint)
         )
     }
 
@@ -850,6 +868,10 @@ struct HomeHero: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @State private var index = 0
+    /// 滑动中的连续页位置（0…n-1 小数）：底色按此在相邻
+    /// 两页氛围色之间逐帧插值，切换全程无缝（home7）
+    @State private var fractional: Double = 0
+    @State private var navItem: SeriesItem?
     @State private var backdrops: [String: URL] = [:]
     @State private var overviews: [String: String] = [:]
     @State private var tints: [String: Color] = [:]
@@ -863,7 +885,7 @@ struct HomeHero: View {
     }
 
     private var current: SeriesItem? {
-        items.indices.contains(index) ? items[index] : items.first
+        items.indices.contains(dotIndex) ? items[dotIndex] : items.first
     }
 
     /// 当前轮播图氛围底色（Sen 式）：平均色向白/黑大幅混合成
@@ -888,6 +910,41 @@ struct HomeHero: View {
             : tint.blended(toward: .white, fraction: 0.70)
     }
 
+    private func tintUIColor(for item: SeriesItem) -> UIColor {
+        UIColor(tint(for: item))
+    }
+
+    /// 按连续页位置在相邻两页氛围色间插值：滑动到哪、
+    /// 页面底色就过渡到哪，与两页底部渐变终点连续衔接。
+    private var interpolatedTint: Color {
+        guard !items.isEmpty else {
+            return Color(uiColor: .systemBackground)
+        }
+        let clamped = min(max(fractional, 0), Double(items.count - 1))
+        let lower = Int(clamped.rounded(.down))
+        let upper = min(lower + 1, items.count - 1)
+        let t = CGFloat(clamped - Double(lower))
+        if lower == upper || t == 0 { return tint(for: items[lower]) }
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        tintUIColor(for: items[lower]).getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        tintUIColor(for: items[upper]).getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        return Color(red: Double(r1 + (r2 - r1) * t),
+                     green: Double(g1 + (g2 - g1) * t),
+                     blue: Double(b1 + (b2 - b1) * t))
+    }
+
+    /// 页内容版本：横版图/简介/氛围色/深浅色变化时刷新分页页
+    private var heroContentVersion: String {
+        "\(items.map(\.id).joined(separator: ","))|\(backdrops.count)"
+            + "|\(overviews.count)|\(tints.count)|\(colorScheme)"
+    }
+
+    /// 圆点当前页：按连续位置就近取整，滑动过半即切换
+    private var dotIndex: Int {
+        min(max(Int(fractional.rounded()), 0), max(items.count - 1, 0))
+    }
+
     /// 文字压在浅/深氛围底上：浅底深字、深底白字（Sen 浅底深字）
     private var heroText: Color { colorScheme == .dark ? .white : .black }
     private var heroSubText: Color {
@@ -896,16 +953,27 @@ struct HomeHero: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            TabView(selection: $index) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { pair in
-                    NavigationLink(destination: SeriesDetailView(item: pair.element)) {
-                        heroPage(pair.element)
-                    }
-                    .buttonStyle(.plain)
-                    .tag(pair.offset)
+            // 自有分页器（UIKit paging）：逐帧回报连续页位置，
+            // 底色随滑动插值过渡，切换无缝；点按进详情。
+            GeometryReader { geo in
+                HeroPager(items: items, width: geo.size.width,
+                          height: heroHeight, index: $index,
+                          fractional: $fractional,
+                          contentVersion: heroContentVersion) { item in
+                    heroPage(item)
+                } onTap: { item in
+                    navItem = item
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(height: heroHeight)
+            NavigationLink(
+                destination: Group {
+                    if let navItem { SeriesDetailView(item: navItem) }
+                },
+                isActive: Binding(get: { navItem != nil },
+                                  set: { if !$0 { navItem = nil } })
+            ) { EmptyView() }
+            .hidden()
 
             // 左上服务器名胶囊 + 右上收藏爱心（Sen 首页同位）
             VStack {
@@ -944,33 +1012,39 @@ struct HomeHero: View {
             }
             .padding(.top, 54)
 
+            // 圆点照 Sen：白色，当前页实心白且更大，其余半透明白
+            // （脱壳包实证其用 UIPageControl 并设两种 tint 色；
+            // 具体数值内联常量挖不到，按截图比例对齐）
             if items.count > 1 {
-                HStack(spacing: 5) {
+                HStack(spacing: 8) {
                     ForEach(items.indices, id: \.self) { i in
                         Circle()
-                            .fill(i == index ? heroText
-                                             : heroText.opacity(0.35))
-                            .frame(width: 6, height: 6)
-                            .animation(.easeInOut(duration: 0.25), value: index)
+                            .fill(Color.white
+                                .opacity(i == dotIndex ? 1 : 0.45))
+                            .frame(width: i == dotIndex ? 8 : 6,
+                                   height: i == dotIndex ? 8 : 6)
+                            .shadow(color: .black.opacity(0.18),
+                                    radius: 1, y: 0.5)
+                            .animation(.easeInOut(duration: 0.2),
+                                       value: dotIndex)
                     }
                 }
                 .padding(.bottom, 14)
             }
         }
         .frame(height: heroHeight)
-        .background(tintColor)
-        .animation(.easeInOut(duration: 0.7), value: index)
+        .background(interpolatedTint)
         .clipped()
         .ignoresSafeArea(edges: .top)
         .onReceive(timer) { _ in
             guard items.count > 1 else { return }
-            withAnimation { index = (index + 1) % items.count }
+            index = (index + 1) % items.count
         }
         .onChange(of: items.count) { count in
             if index >= count { index = 0 }
         }
-        .onChange(of: index) { _ in pageTint = tintColor }
-        .onAppear { pageTint = tintColor }
+        .onChange(of: fractional) { _ in pageTint = interpolatedTint }
+        .onAppear { pageTint = interpolatedTint }
         .task(id: items.map(\.id).joined(separator: ",")) {
             await loadBackdrops()
             await loadTints()
@@ -1005,9 +1079,11 @@ struct HomeHero: View {
                     .init(color: .black.opacity(0.28), location: 0),
                     .init(color: .clear, location: 0.24),
                     .init(color: .clear, location: 0.40),
-                    .init(color: tint(for: item).opacity(0.38), location: 0.62),
-                    .init(color: tint(for: item).opacity(0.78), location: 0.80),
-                    .init(color: tint(for: item), location: 0.94),
+                    .init(color: tint(for: item).opacity(0.38), location: 0.60),
+                    .init(color: tint(for: item).opacity(0.78), location: 0.78),
+                    // 底边以上就完全融到本页氛围色实色，底边与
+                    // 页面背景（插值色）同色衔接，无界线
+                    .init(color: tint(for: item), location: 0.90),
                     .init(color: tint(for: item), location: 1.0),
                 ],
                 startPoint: .top, endPoint: .bottom)
@@ -1029,9 +1105,12 @@ struct HomeHero: View {
                 }
             }
             .multilineTextAlignment(.center)
-            .padding(.horizontal, 38)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 24)
             .padding(.bottom, 42)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
     }
 
     /// 填了 TMDB Key 才逐部补横版大图与简介；没 Key 不请求，海报兜底。
@@ -1055,7 +1134,7 @@ struct HomeHero: View {
                   let avg = img.averageColor else { continue }
             tints[item.id] = Color(uiColor: avg)
         }
-        pageTint = tintColor
+        pageTint = interpolatedTint
     }
 
     @ViewBuilder
@@ -1070,6 +1149,129 @@ struct HomeHero: View {
                 + Text(tail.isEmpty ? "" : " · \(tail)")
         }
         return Text(tail)
+    }
+}
+
+/// 自有横向分页器：UIKit paging scrollView 逐帧回报连续
+/// 页位置，首页底色据此在相邻两页间插值，切换无缝。
+/// 页内容仍是 SwiftUI（UIHostingController 承载），点按回调。
+struct HeroPager<Content: View>: UIViewRepresentable {
+    let items: [SeriesItem]
+    let width: CGFloat
+    let height: CGFloat
+    @Binding var index: Int
+    @Binding var fractional: Double
+    let contentVersion: String
+    let content: (SeriesItem) -> Content
+    let onTap: (SeriesItem) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.isPagingEnabled = true
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.bounces = true
+        scroll.alwaysBounceVertical = false
+        scroll.delegate = context.coordinator
+        scroll.backgroundColor = .clear
+        context.coordinator.scrollView = scroll
+        return scroll
+    }
+
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        let coord = context.coordinator
+        coord.parent = self
+        guard width > 0, height > 0 else { return }
+        // 页数或内容版本变化时重建/刷新页
+        if coord.hosts.count != items.count
+            || coord.version != contentVersion {
+            coord.version = contentVersion
+            coord.rebuild(in: scroll)
+        }
+        coord.layout(in: scroll)
+        // 外部改 index（自动翻页）时滚动过去；用户滑动中不抢
+        if !scroll.isDragging, !scroll.isDecelerating {
+            let target = CGFloat(index) * width
+            if abs(scroll.contentOffset.x - target) > 1 {
+                scroll.setContentOffset(CGPoint(x: target, y: 0),
+                                        animated: true)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var parent: HeroPager
+        weak var scrollView: UIScrollView?
+        var hosts: [UIHostingController<Content>] = []
+        var version = ""
+        private var lastWidth: CGFloat = 0
+
+        init(parent: HeroPager) { self.parent = parent }
+
+        func rebuild(in scroll: UIScrollView) {
+            for host in hosts { host.view.removeFromSuperview() }
+            hosts = parent.items.enumerated().map { pair in
+                let host = UIHostingController(
+                    rootView: parent.content(pair.element))
+                host.view.backgroundColor = .clear
+                host.view.tag = pair.offset
+                let tap = UITapGestureRecognizer(
+                    target: self, action: #selector(pageTapped(_:)))
+                host.view.addGestureRecognizer(tap)
+                scroll.addSubview(host.view)
+                return host
+            }
+        }
+
+        func layout(in scroll: UIScrollView) {
+            let w = parent.width, h = parent.height
+            scroll.contentSize = CGSize(
+                width: w * CGFloat(max(parent.items.count, 1)), height: h)
+            for (i, host) in hosts.enumerated() {
+                host.view.frame = CGRect(x: CGFloat(i) * w, y: 0,
+                                         width: w, height: h)
+            }
+            // 宽度变化（旋转/iPad 分屏）后对齐当前页
+            if lastWidth != 0, lastWidth != w, !scroll.isDragging {
+                scroll.contentOffset = CGPoint(
+                    x: CGFloat(parent.index) * w, y: 0)
+            }
+            lastWidth = w
+        }
+
+        @objc private func pageTapped(_ gesture: UITapGestureRecognizer) {
+            guard let tag = gesture.view?.tag,
+                  parent.items.indices.contains(tag) else { return }
+            parent.onTap(parent.items[tag])
+        }
+
+        func scrollViewDidScroll(_ scroll: UIScrollView) {
+            let w = parent.width
+            guard w > 0 else { return }
+            let value = Double(scroll.contentOffset.x / w)
+            if abs(value - parent.fractional) > 0.0001 {
+                parent.fractional = value
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scroll: UIScrollView) {
+            settle(scroll)
+        }
+
+        func scrollViewDidEndScrollingAnimation(_ scroll: UIScrollView) {
+            settle(scroll)
+        }
+
+        private func settle(_ scroll: UIScrollView) {
+            let w = parent.width
+            guard w > 0, !parent.items.isEmpty else { return }
+            let page = Int((scroll.contentOffset.x / w).rounded())
+            let clamped = min(max(page, 0), parent.items.count - 1)
+            if parent.index != clamped { parent.index = clamped }
+            parent.fractional = Double(clamped)
+        }
     }
 }
 
