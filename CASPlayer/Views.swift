@@ -2962,7 +2962,7 @@ struct SeriesDetailView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 14)
+            .padding(.top, 2)
         }
     }
 
@@ -3166,13 +3166,19 @@ struct SeriesDetailView: View {
                     RoundedRectangle(cornerRadius: 14)
                         .stroke(isCurrent ? Color.white : Color.clear, lineWidth: 2.5)
                 )
-                Text(cardTitle(ep))
-                    .font(.system(size: 15, weight: .medium)).foregroundStyle(.primary)
-                    .lineLimit(1).frame(height: 20, alignment: .topLeading)
-                Text(ep.overview ?? "")
-                    .font(.system(size: 13)).foregroundStyle(overviewColor)
-                    .lineSpacing(2).lineLimit(2)
-                    .frame(height: 36, alignment: .topLeading)
+                // 电影卡下不再重复「正片」（区块标题已是正片，只留标题那个）；
+                // 简介为空不预留固定高，否则正片卡与演职之间留一整块空白。
+                if !meta.isMovie {
+                    Text(cardTitle(ep))
+                        .font(.system(size: 15, weight: .medium)).foregroundStyle(.primary)
+                        .lineLimit(1).frame(height: 20, alignment: .topLeading)
+                }
+                if let overview = ep.overview, !overview.isEmpty {
+                    Text(overview)
+                        .font(.system(size: 13)).foregroundStyle(overviewColor)
+                        .lineSpacing(2).lineLimit(2)
+                        .frame(height: 36, alignment: .topLeading)
+                }
             }
             .frame(width: cardWidth, alignment: .topLeading)
             .fixedSize(horizontal: false, vertical: true)
