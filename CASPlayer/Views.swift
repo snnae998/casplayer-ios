@@ -979,7 +979,7 @@ struct HomeHero: View {
             // 层淡入但位置不动；双缓冲预加载相邻层常驻。
             ZStack {
                 ForEach(Array(items.enumerated()), id: \.element.id) { pair in
-                    heroPage(pair.element)
+                    heroPage(pair.element, isCurrent: pair.offset == index)
                         .opacity(layerOpacity(pair.offset))
                         .scaleEffect(pair.offset == index ? 1.0 : 1.02)
                         .offset(x: pair.offset == index ? dragX * 0.06 : 0)
@@ -1107,7 +1107,7 @@ struct HomeHero: View {
     }
 
     @ViewBuilder
-    private func heroPage(_ item: SeriesItem) -> some View {
+    private func heroPage(_ item: SeriesItem, isCurrent: Bool) -> some View {
         ZStack(alignment: .bottom) {
             // 横版背景图全幅铺满；只有竖版海报时模糊铺底+完整居中，
             // 不简单裁切填充、不裁主体人脸
@@ -1161,6 +1161,11 @@ struct HomeHero: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 24)
             .padding(.bottom, 76)
+            // 文字层不交叉淡入（home9 鬼影根因）：只显示当前页
+            // 文字硬切，背景图层照常交叉淡入，两页剧名简介
+            // 永不重叠；transaction 关动画防被外层淡入带上。
+            .opacity(isCurrent ? 1 : 0)
+            .transaction { $0.animation = nil }
         }
         .frame(maxWidth: .infinity)
         .frame(height: heroHeight)
