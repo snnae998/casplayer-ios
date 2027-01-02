@@ -2290,32 +2290,35 @@ struct SeriesDetailView: View {
                      blue: Double(b1 + (b2 - b1) * f))
     }
 
-    private var pageTopColor: Color {
+    /// 详情页统一背景色（唯一状态源）：海报渐变终点、页面背景、
+    /// 标题区底色全部引用它，严格同色无分界。保留更多海报色调
+    /// （Sen 式浅灰绿/带色调底），不再洗成灰白。
+    private var detailBackground: Color {
         colorScheme == .dark
-            ? blended(tintColor, toward: .black, 0.62)
-            : blended(tintColor, toward: .white, 0.66)
+            ? blended(tintColor, toward: .black, 0.58)
+            : blended(tintColor, toward: .white, 0.54)
     }
 
     private func pageGradient(windowWidth: CGFloat, windowHeight: CGFloat) -> LinearGradient {
         let bottom = colorScheme == .dark
-            ? blended(tintColor, toward: .black, 0.80)
-            : blended(tintColor, toward: .white, 0.84)
-        // 大图下沿以下一小段内页面底色与 scrim 收尾色严格同色（pageTopColor
+            ? blended(tintColor, toward: .black, 0.76)
+            : blended(tintColor, toward: .white, 0.74)
+        // 大图下沿以下一小段内页面底色与 scrim 收尾色严格同色（detailBackground
         // 平段盖过大图容器底边），否则页面渐变在该高度已变浅、与 scrim
         // 底端色不一致，容器下沿露一条可见分界。平段之后再渐变到 bottom。
         // 按窗口尺寸算（iPad 分屏/台前调度窗口≠屏幕，用 UIScreen 会算错平段）
         let backdropBottom = backdropImageHeight(width: min(windowWidth, 760)) + 36
-        let flat = min(0.85, max(0.55, (backdropBottom + 60) / max(windowHeight, 1)))
+        let flat = min(0.88, max(0.55, (backdropBottom + 150) / max(windowHeight, 1)))
         // 平段之后用 smoothstep 采样过渡到底色，平段末端斜率为 0，
         // 不在过渡起点留折线
         var stops: [Gradient.Stop] = [
-            .init(color: pageTopColor, location: 0),
-            .init(color: pageTopColor, location: flat),
+            .init(color: detailBackground, location: 0),
+            .init(color: detailBackground, location: flat),
         ]
         for i in 1...16 {
             let f = Double(i) / 16
             let s = f * f * (3 - 2 * f)
-            stops.append(.init(color: blended(pageTopColor, toward: bottom, s),
+            stops.append(.init(color: blended(detailBackground, toward: bottom, s),
                                location: flat + (1 - flat) * CGFloat(f)))
         }
         return LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
@@ -2343,7 +2346,10 @@ struct SeriesDetailView: View {
             let pr = Double(pixels[i]) / 255, pg = Double(pixels[i + 1]) / 255
             let pb = Double(pixels[i + 2]) / 255
             let mx = max(pr, pg, pb), mn = min(pr, pg, pb)
-            let weight = 0.25 + (mx - mn) * 2  // 鲜艳像素权重高
+            let lum = 0.299 * pr + 0.587 * pg + 0.114 * pb
+            // 整体色调优先：鲜艳像素只轻加权，中暗部权重高，
+            // 提取的是海报氛围色而非最跳的颜色
+            let weight = (0.45 + (mx - mn) * 1.1) * (1.15 - lum * 0.5)
             r += pr * weight; g += pg * weight; b += pb * weight; w += weight
         }
         guard w > 0 else { return }
@@ -2370,29 +2376,41 @@ struct SeriesDetailView: View {
     private func immersiveBackdrop(width: CGFloat, contentWidth: CGFloat) -> some View {
         let imageHeight = backdropImageHeight(width: contentWidth)
         let height = imageHeight + 36
-        let imageBottom = imageHeight / height
-        let fadeStart = max(imageBottom - 0.44, 0)
-        let steps = 28
-        var maskStops: [Gradient.Stop] = [.init(color: .white, location: 0)]
-        var scrimStops: [Gradient.Stop] = [.init(color: .clear, location: 0)]
-        for i in 0...steps {
-            let f = Double(i) / Double(steps)
-            let s = f * f * (3 - 2 * f)  // smoothstep
-            let location = fadeStart + (1 - fadeStart) * CGFloat(f)
-            maskStops.append(.init(color: .white.opacity(1 - s), location: location))
-            scrimStops.append(.init(color: pageTopColor.opacity(s), location: location))
-        }
-        let fadeMask = LinearGradient(stops: maskStops, startPoint: .top, endPoint: .bottom)
-        let scrim = LinearGradient(stops: scrimStops, startPoint: .top, endPoint: .bottom)
+        // 多段纵向渐隐（Sen 式）：顶部清晰，中上部轻降对比，
+        // 人物下半开始融入，中下部渐入背景色，底部完全 detailBackground。
+        // mask 与 scrim 同步分段，终点与页面/标题区底色同一颜色。
+        let fadeMask = LinearGradient(
+            stops: [
+                .init(color: .white, location: 0),
+                .init(color: .white, location: 0.34),
+                .init(color: .white.opacity(0.82), location: 0.52),
+                .init(color: .white.opacity(0.55), location: 0.70),
+                .init(color: .white.opacity(0.25), location: 0.86),
+                .init(color: .clear, location: 1.0)
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
+        let scrim = LinearGradient(
+            stops: [
+                .init(color: .clear, location: 0),
+                .init(color: .clear, location: 0.30),
+                .init(color: detailBackground.opacity(0.18), location: 0.52),
+                .init(color: detailBackground.opacity(0.45), location: 0.70),
+                .init(color: detailBackground.opacity(0.78), location: 0.86),
+                .init(color: detailBackground, location: 1.0)
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
 
-        // 关键改动：专门给清晰图用的独立渐变遮罩，
-        // 从图自身高度的 55% 处开始，到 100%（下沿）前彻底淡到 0
+        // 清晰图自身多段羽化：36% 前完整，人物下半参与渐隐，
+        // 到自身下沿彻底融进底层，不在底部集中一条渐变
         let imageSelfMask = LinearGradient(
             stops: [
                 .init(color: .white, location: 0),
-                .init(color: .white, location: 0.55),
-                .init(color: .white.opacity(0.65), location: 0.72),
-                .init(color: .white.opacity(0.22), location: 0.88),
+                .init(color: .white, location: 0.36),
+                .init(color: .white.opacity(0.78), location: 0.54),
+                .init(color: .white.opacity(0.45), location: 0.72),
+                .init(color: .white.opacity(0.16), location: 0.88),
                 .init(color: .clear, location: 1.0)
             ],
             startPoint: .top, endPoint: .bottom
@@ -2406,7 +2424,7 @@ struct SeriesDetailView: View {
             .frame(width: width, height: height)
             .blur(radius: 22)
             .clipped()
-            .overlay(Color.black.opacity(0.25))
+            .overlay(detailBackground.opacity(0.22))
 
             // 顶层清晰图：套用 imageSelfMask，确保在图自身下沿就完全融进底层模糊图
             Group {
