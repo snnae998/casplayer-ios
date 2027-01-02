@@ -3064,6 +3064,17 @@ struct SeriesDetailView: View {
                 // 这里 onChange 直接驱动缩略图横向滚动定位居中，
                 // 不依赖外层竖向滚动的 proxy（嵌套滚动下不保证命中横向）
                 ScrollViewReader { cardProxy in
+                    // 集卡横滚区高度按卡片全高写死：简介是 TMDB 异步补进来的，
+                    // 靠内容自适应时横滚区高度会停在补简介前的旧值，
+                    // 简介两行被压成半行裁掉。给足全高，简介完整露出，
+                    // 下面的演职人员也不会顶上来。
+                    let cardW: CGFloat = hSizeClass == .regular ? 248 : 205
+                    let imageH = cardW * 115 / 205
+                    let titleH: CGFloat = meta.isMovie ? 0 : 28
+                    let hasOverview = groups.contains {
+                        !($0.first?.overview ?? "").isEmpty
+                    }
+                    let overviewH: CGFloat = hasOverview ? 50 : 0
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 14) {
                             ForEach(groups, id: \.first!.id) { group in
@@ -3073,6 +3084,7 @@ struct SeriesDetailView: View {
                         }
                         .padding(.horizontal, 16)
                     }
+                    .frame(height: imageH + 6 + titleH + overviewH)
                     .onChange(of: cardAnchorId) { anchor in
                         guard let anchor else { return }
                         withAnimation(.easeInOut(duration: 0.35)) {
@@ -3173,14 +3185,18 @@ struct SeriesDetailView: View {
                 if !meta.isMovie {
                     Text(cardTitle(ep))
                         .font(.system(size: 15, weight: .medium)).foregroundStyle(.primary)
-                        .lineLimit(1).frame(height: 20, alignment: .topLeading)
+                        .lineLimit(1)
+                        .frame(minHeight: 22, alignment: .topLeading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let overview = ep.overview, !overview.isEmpty {
                     Text(overview)
                         .font(.system(size: 13)).foregroundStyle(overviewColor)
-                        .lineSpacing(2).lineLimit(2)
-                        // 36 高装不下两行 13 号字+行距，第二行被裁半行；放足 42
-                        .frame(height: 42, alignment: .topLeading)
+                        .lineSpacing(3).lineLimit(2)
+                        // 不再写死高度：固定 frame 会把两行简介裁成半行。
+                        // 按文字自然高度完整显示，只给最小高对齐各卡。
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(width: cardWidth, alignment: .topLeading)
