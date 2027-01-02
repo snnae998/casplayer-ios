@@ -111,9 +111,14 @@ struct ContentView: View {
             .tabItem { Label("首页", systemImage: "house") }
 
             NavigationView {
-                FavoritesView()
+                LibraryView(state: state)
             }
-            .tabItem { Label("收藏", systemImage: "heart") }
+            .tabItem { Label("资源库", systemImage: "square.grid.2x2") }
+
+            NavigationView {
+                RecordsView(state: state)
+            }
+            .tabItem { Label("记录", systemImage: "clock.arrow.circlepath") }
 
             NavigationView {
                 SearchView(state: state)
@@ -687,14 +692,14 @@ struct CatalogView: View {
     private var homeSections: some View {
         VStack(alignment: .leading, spacing: 22) {
             HomeHero(items: Array(items.prefix(8)))
+            if !continueEntries.isEmpty {
+                ContinueRow(entries: continueEntries)
+            }
             CategoryCards(categories: Self.homeCategories.map { cat in
                 let list = items(in: cat)
                 return (name: cat, count: list.count,
                         items: list, complete: !hasMore)
             })
-            if !continueEntries.isEmpty {
-                ContinueRow(entries: continueEntries)
-            }
             // 最近更新：目录接口默认顺序前列（接口没给上架时间字段，
             // 排序口径以服务端默认顺序为准，不冒充入库时间）
             PosterRow(title: "最近更新", items: Array(items.prefix(20)),
@@ -820,15 +825,31 @@ struct CatalogView: View {
 struct HomeHero: View {
     let items: [SeriesItem]
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.colorScheme) private var colorScheme
     @State private var index = 0
     @State private var backdrops: [String: URL] = [:]
     @State private var overviews: [String: String] = [:]
-    private let timer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
+    @State private var tints: [String: Color] = [:]
+    @State private var favTick = 0
+    private let timer = Timer.publish(every: 6, on: .main, in: .common).autoconnect()
 
     private var heroHeight: CGFloat {
         let screen = UIScreen.main.bounds.height
-        if hSizeClass == .regular { return min(680, max(560, screen * 0.62)) }
-        return min(640, max(500, screen * 0.66))
+        if hSizeClass == .regular { return min(700, max(580, screen * 0.64)) }
+        return min(660, max(520, screen * 0.68))
+    }
+
+    private var current: SeriesItem? {
+        items.indices.contains(index) ? items[index] : items.first
+    }
+
+    /// 页面底色跟随当前轮播图主色调（Sen 式）：取图平均色压暗，
+    /// 浅色模式只轻染，避免整页变色过重。
+    private var pageTint: Color {
+        guard let item = current, let tint = tints[item.id] else {
+            return Color(uiColor: .systemBackground)
+        }
+        return colorScheme == .dark ? tint.opacity(0.55) : tint.opacity(0.22)
     }
 
     var body: some View {
@@ -836,85 +857,67 @@ struct HomeHero: View {
             TabView(selection: $index) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { pair in
                     NavigationLink(destination: SeriesDetailView(item: pair.element)) {
-                        ZStack(alignment: .bottom) {
-                            // 铺满整幅：有横版大图用大图，没有用海报，
-                            // 两者都 scaledToFill 不变形
-                            // 海报不裁主体：模糊铺满打底 + 原图完整居中，
-                            // 横版大图同理完整显示，不拉伸不变形
-                            ZStack {
-                                CachedAsyncImage(url: backdrops[pair.element.id]
-                                                    ?? pair.element.posterURL) { image in
-                                    image.resizable().scaledToFill()
-                                } placeholder: {
-                                    Color.secondary.opacity(0.2)
-                                }
-                                .blur(radius: 24)
-                                CachedAsyncImage(url: backdrops[pair.element.id]
-                                                    ?? pair.element.posterURL) { image in
-                                    image.resizable().scaledToFit()
-                                } placeholder: {
-                                    Color.clear
-                                }
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .clipped()
-                            // 顶部轻压暗保状态栏可读，底部渐变融入背景
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .black.opacity(0.28), location: 0),
-                                    .init(color: .clear, location: 0.28),
-                                    .init(color: .clear, location: 0.52),
-                                    .init(color: .black.opacity(0.55), location: 0.78),
-                                    .init(color: Color(uiColor: .systemBackground),
-                                          location: 1.0),
-                                ],
-                                startPoint: .top, endPoint: .bottom)
-                            VStack(spacing: 6) {
-                                Text(pair.element.title)
-                                    .font(.system(size: 30, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.7)
-                                Text(heroSubtitle(pair.element))
-                                    .font(.system(size: 14, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.92))
-                                    .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
-                                    .lineLimit(1)
-                                if let overview = overviews[pair.element.id],
-                                   !overview.isEmpty {
-                                    Text(overview)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(.white.opacity(0.85))
-                                        .shadow(color: .black.opacity(0.45),
-                                                radius: 4, y: 1)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.center)
-                                }
-                            }
-                            .padding(.horizontal, 28)
-                            .padding(.bottom, 44)
-                        }
+                        heroPage(pair.element)
                     }
                     .buttonStyle(.plain)
                     .tag(pair.offset)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
+
+            // 左上服务器名胶囊 + 右上收藏爱心（Sen 首页同位）
+            VStack {
+                HStack(alignment: .top) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "server.rack")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("CAS片池")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(.black.opacity(0.38), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.25)))
+                    Spacer()
+                    if let item = current {
+                        Button {
+                            _ = FavoritesStore.toggle(item)
+                            favTick += 1
+                        } label: {
+                            Image(systemName: FavoritesStore.contains(item)
+                                  ? "heart.fill" : "heart")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(FavoritesStore.contains(item)
+                                                 ? .red : .white)
+                                .frame(width: 38, height: 38)
+                                .background(.black.opacity(0.38), in: Circle())
+                                .overlay(Circle().strokeBorder(.white.opacity(0.25)))
+                        }
+                        .buttonStyle(.plain)
+                        .id(favTick)
+                    }
+                }
+                .padding(.horizontal, 16)
+                Spacer()
+            }
+            .padding(.top, 54)
+
             if items.count > 1 {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     ForEach(items.indices, id: \.self) { i in
-                        Capsule()
-                            .fill(i == index ? Color.primary
-                                             : Color.secondary.opacity(0.45))
-                            .frame(width: i == index ? 18 : 6, height: 6)
+                        Circle()
+                            .fill(i == index ? Color.white
+                                             : Color.white.opacity(0.4))
+                            .frame(width: 6, height: 6)
                             .animation(.easeInOut(duration: 0.25), value: index)
                     }
                 }
-                .padding(.bottom, 18)
+                .padding(.bottom, 14)
             }
         }
         .frame(height: heroHeight)
+        .background(pageTint)
+        .animation(.easeInOut(duration: 0.6), value: index)
         .clipped()
         .onReceive(timer) { _ in
             guard items.count > 1 else { return }
@@ -925,11 +928,68 @@ struct HomeHero: View {
         }
         .task(id: items.map(\.id).joined(separator: ",")) {
             await loadBackdrops()
+            await loadTints()
         }
     }
 
-    /// 填了 TMDB Key 才逐部补横版大图与简介；没 Key 完全不请求，
-    /// 海报兜底。失败静默，不影响轮播。
+    @ViewBuilder
+    private func heroPage(_ item: SeriesItem) -> some View {
+        ZStack(alignment: .bottom) {
+            // 横版背景图全幅铺满；只有竖版海报时模糊铺底+完整居中，
+            // 不简单裁切填充、不裁主体人脸
+            ZStack {
+                CachedAsyncImage(url: backdrops[item.id] ?? item.posterURL) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.secondary.opacity(0.2)
+                }
+                .blur(radius: backdrops[item.id] == nil ? 26 : 0)
+                if backdrops[item.id] == nil {
+                    CachedAsyncImage(url: item.posterURL) { image in
+                        image.resizable().scaledToFit()
+                    } placeholder: { Color.clear }
+                    .padding(.bottom, 120)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            // 下半部渐变融进跟随图片色调的底色
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.30), location: 0),
+                    .init(color: .clear, location: 0.26),
+                    .init(color: .clear, location: 0.46),
+                    .init(color: (tints[item.id] ?? .black).opacity(0.72),
+                          location: 0.80),
+                    .init(color: pageTint, location: 1.0),
+                ],
+                startPoint: .top, endPoint: .bottom)
+            VStack(spacing: 7) {
+                Text(item.title)
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                Text(heroSubtitle(item))
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+                    .lineLimit(1)
+                if let overview = overviews[item.id], !overview.isEmpty {
+                    Text(overview)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+                        .lineLimit(1).truncationMode(.tail)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 30)
+            .padding(.bottom, 40)
+        }
+    }
+
+    /// 填了 TMDB Key 才逐部补横版大图与简介；没 Key 不请求，海报兜底。
     private func loadBackdrops() async {
         guard TMDB.apiKey != nil else { return }
         for item in items where backdrops[item.id] == nil {
@@ -942,14 +1002,41 @@ struct HomeHero: View {
         }
     }
 
+    /// 取每张轮播图平均色做底色跟随；走图片缓存不重复下载。
+    private func loadTints() async {
+        for item in items where tints[item.id] == nil {
+            guard let url = backdrops[item.id] ?? item.posterURL,
+                  let img = await ImageDiskCache.image(for: url),
+                  let avg = img.averageColor else { continue }
+            tints[item.id] = Color(uiColor: avg)
+        }
+    }
+
     private func heroSubtitle(_ item: SeriesItem) -> String {
         var parts: [String] = []
+        if let score = item.score, score > 0 {
+            parts.append(String(format: "★ %.1f", score))
+        }
         if let year = item.year { parts.append(year) }
         parts.append(item.categoryLabel ?? item.homeCategory)
-        if let score = item.score, score > 0 {
-            parts.append(String(format: "TMDB %.1f", score))
-        }
         return parts.joined(separator: " · ")
+    }
+}
+
+extension UIImage {
+    /// 1x1 缩放取平均色（自有实现，只借鉴 Sen 底色跟随的版式思路）。
+    var averageColor: UIColor? {
+        guard let cg = cgImage else { return nil }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        guard let ctx = CGContext(data: &pixel, width: 1, height: 1,
+                                  bitsPerComponent: 8, bytesPerRow: 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return UIColor(red: CGFloat(pixel[0]) / 255,
+                       green: CGFloat(pixel[1]) / 255,
+                       blue: CGFloat(pixel[2]) / 255, alpha: 1)
     }
 }
 
@@ -965,29 +1052,33 @@ struct ContinueRow: View {
                 .font(.system(size: 18, weight: .semibold))
                 .padding(.horizontal, 16)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
+                LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(entries, id: \.item.id) { entry in
                         NavigationLink(destination: SeriesDetailView(item: entry.item)) {
                             VStack(alignment: .leading, spacing: 6) {
-                                ZStack(alignment: .bottomLeading) {
-                                    AdaptiveRemoteImage(url: entry.item.posterURL, aspect: 16.0/9.0)
-                                    LinearGradient(colors: [.clear, .black.opacity(0.65)],
-                                                   startPoint: .center, endPoint: .bottom)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(entry.item.title)
-                                            .font(.system(size: 14, weight: .medium))
-                                            .foregroundStyle(.white).lineLimit(1)
-                                        Text(continueSubtitle(entry))
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                                ZStack(alignment: .bottom) {
+                                    AdaptiveRemoteImage(url: entry.item.posterURL,
+                                                        aspect: 16.0/9.0)
+                                    // 进度条贴卡底（Sen 继续观看同位）
+                                    GeometryReader { geo in
+                                        ZStack(alignment: .leading) {
+                                            Rectangle().fill(.black.opacity(0.45))
+                                            Rectangle().fill(Color.orange)
+                                                .frame(width: geo.size.width
+                                                       * progress(entry.record))
+                                        }
                                     }
-                                    .padding(10)
+                                    .frame(height: 3)
                                 }
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
-                                ProgressView(value: progress(entry.record))
-                                    .tint(.orange)
+                                Text(entry.item.title)
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(.primary).lineLimit(1)
+                                Text(continueSubtitle(entry))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary).lineLimit(1)
                             }
-                            .frame(width: hSizeClass == .regular ? 300 : 240)
+                            .frame(width: hSizeClass == .regular ? 300 : 238)
                         }
                         .buttonStyle(.plain)
                     }
@@ -1005,14 +1096,11 @@ struct ContinueRow: View {
     private func continueSubtitle(_ entry: (item: SeriesItem, record: ProgressStore.Record,
                                             last: ProgressStore.LastPlayed?)) -> String {
         var parts: [String] = []
+        if let season = entry.last?.season, let episode = entry.last?.episode {
+            parts.append(String(format: "S%02d · E%02d", season, episode))
+        }
         let remain = max(entry.record.total - entry.record.current, 0)
         parts.append("剩 \(formatDuration(remain))")
-        if let season = entry.last?.season, let episode = entry.last?.episode {
-            parts.append("S\(season) E\(episode)")
-        }
-        let days = Calendar.current.dateComponents([.day], from: entry.record.updatedAt,
-                                                   to: Date()).day ?? 0
-        if days > 0 { parts.append("\(days)天前") }
         return parts.joined(separator: " · ")
     }
 
@@ -3306,6 +3394,162 @@ func maskAccount(_ raw: String) -> String {
     }
     if v.count <= 2 { return v }
     return "\(v.prefix(1))•••\(v.suffix(1))"
+}
+
+
+// MARK: 资源库 / 记录（Sen 五标签：首页 资源库 记录 搜索 设置）
+
+/// 资源库：全目录海报墙 + 分类筛选，边滑边加载，与首页同一接口。
+struct LibraryView: View {
+    @ObservedObject var state: AppState
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+    @State private var items: [SeriesItem] = []
+    @State private var page = 1
+    @State private var hasMore = true
+    @State private var loading = false
+    @State private var filter: String? = nil
+    private static let cats = ["国产剧", "欧美剧", "国漫", "日番",
+                               "华语电影", "欧美电影", "纪录片"]
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: hSizeClass == .regular ? 136 : 104), spacing: 12)]
+    }
+    private var shown: [SeriesItem] {
+        guard let filter else { return items }
+        return items.filter { ($0.categoryLabel ?? "") == filter
+            || (($0.categoryLabel ?? "").hasPrefix(filter)) }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        chip("全部", selected: filter == nil) { filter = nil }
+                        ForEach(Self.cats, id: \.self) { cat in
+                            chip(cat, selected: filter == cat) { filter = cat }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+                if !state.authorized {
+                    LoginPromptCard(state: state).padding(.horizontal)
+                } else if shown.isEmpty && !loading {
+                    Text(items.isEmpty ? "正在加载…" : "这个分类还没有已加载的条目，下滑加载更多")
+                        .foregroundStyle(.secondary).padding()
+                }
+                LazyVGrid(columns: columns, spacing: 16) {
+                    ForEach(shown) { item in
+                        NavigationLink(destination: SeriesDetailView(item: item)) {
+                            PosterCard(item: item)
+                        }
+                        .buttonStyle(.plain)
+                        .onAppear {
+                            if item.id == shown.last?.id, hasMore, !loading {
+                                Task { await loadNext() }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal)
+                if loading { ProgressView().padding() }
+            }
+            .padding(.top, 8)
+            .padLimitedWidth(1024)
+        }
+        .background(Color(uiColor: .systemBackground))
+        .navigationTitle("资源库")
+        .refreshable { items = []; page = 1; hasMore = true; await loadNext() }
+        .task(id: state.authorized) {
+            if state.authorized && items.isEmpty { await loadNext() }
+        }
+    }
+
+    private func chip(_ title: String, selected: Bool,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14, weight: selected ? .semibold : .regular))
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(selected ? Color.primary
+                                     : Color.secondary.opacity(0.14), in: Capsule())
+                .foregroundStyle(selected ? Color(uiColor: .systemBackground)
+                                          : Color.primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func loadNext() async {
+        guard state.authorized, !loading, hasMore else { return }
+        loading = true
+        defer { loading = false }
+        guard let result = try? await CasPool.shared.catalog(page: page) else { return }
+        let known = Set(items.map(\.id))
+        items += result.items.filter { !known.contains($0.id) }
+        hasMore = result.hasMore && !result.items.isEmpty
+        page += 1
+        if page > 60 { hasMore = false }
+    }
+}
+
+/// 记录：继续观看记录 + 我的收藏，点进详情续播/查看。
+struct RecordsView: View {
+    @ObservedObject var state: AppState
+    @State private var favorites: [SeriesItem] = []
+    @State private var tick = 0
+
+    private var continueItems: [SeriesItem] {
+        let pool = favorites
+        return ProgressStore.allLatest().compactMap { entry in
+            pool.first { ($0.tmdbId.map(String.init) ?? $0.id) == entry.seriesKey }
+        }
+    }
+
+    var body: some View {
+        List {
+            if !continueItems.isEmpty {
+                Section("继续观看") {
+                    ForEach(continueItems) { item in
+                        NavigationLink(destination: SeriesDetailView(item: item)) {
+                            recordRow(item)
+                        }
+                    }
+                }
+            }
+            Section("我的收藏") {
+                if favorites.isEmpty {
+                    Text("还没有收藏，首页轮播右上角爱心或详情页可收藏")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(favorites) { item in
+                    NavigationLink(destination: SeriesDetailView(item: item)) {
+                        recordRow(item)
+                    }
+                }
+                .onDelete { offsets in
+                    for i in offsets { _ = FavoritesStore.toggle(favorites[i]) }
+                    favorites = FavoritesStore.all()
+                    tick += 1
+                }
+            }
+        }
+        .id(tick)
+        .navigationTitle("记录")
+        .onAppear { favorites = FavoritesStore.all() }
+    }
+
+    private func recordRow(_ item: SeriesItem) -> some View {
+        HStack(spacing: 12) {
+            AdaptiveRemoteImage(url: item.posterURL, aspect: 2.0/3.0)
+                .frame(width: 44, height: 66)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title).lineLimit(1)
+                Text([item.year, item.categoryLabel].compactMap { $0 }
+                        .joined(separator: " · "))
+                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+    }
 }
 
 // MARK: 设置
