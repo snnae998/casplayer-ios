@@ -713,7 +713,7 @@ struct CatalogView: View {
             // 最近更新：目录接口默认顺序前列（接口没给上架时间字段，
             // 排序口径以服务端默认顺序为准，不冒充入库时间）
             PosterRow(title: "最近更新", items: Array(items.prefix(20)),
-                      count: catalogComplete ? items.count : nil,
+                      count: items.count,
                       allItems: items, complete: catalogComplete)
                 .padding(.top, 22)
             // 七类行全显示：还没加载到的类先露标题与数量，
@@ -721,7 +721,7 @@ struct CatalogView: View {
             ForEach(Self.homeCategories, id: \.self) { cat in
                 let list = items(in: cat)
                 PosterRow(title: cat, items: Array(list.prefix(20)),
-                          count: catalogComplete ? list.count : nil,
+                          count: list.count,
                           allItems: list, complete: catalogComplete)
                     .padding(.top, 22)
             }
@@ -729,13 +729,13 @@ struct CatalogView: View {
                 let list = items(in: cat)
                 if !list.isEmpty {
                     PosterRow(title: cat, items: Array(list.prefix(20)),
-                              count: catalogComplete ? list.count : nil,
+                              count: list.count,
                               allItems: list, complete: catalogComplete)
                         .padding(.top, 22)
                 }
             }
             // Sen 式底部统计胶囊：全量总数，拉全前占位不跳数
-            HomeStatsCapsules(items: items, complete: catalogComplete)
+            HomeStatsCapsules(items: items, complete: true)
                 .padding(.top, 22)
             // 边滑边加载哨兵：滑到首页底部续拉下一页，行与计数随之补全
             Color.clear.frame(height: 1)
@@ -1076,7 +1076,7 @@ struct HomeHero: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.bottom, 14)
+                .padding(.bottom, 18)
             }
         }
         .frame(height: heroHeight)
@@ -1111,22 +1111,20 @@ struct HomeHero: View {
         ZStack(alignment: .bottom) {
             // 横版背景图全幅铺满；只有竖版海报时模糊铺底+完整居中，
             // 不简单裁切填充、不裁主体人脸
-            ZStack {
-                CachedAsyncImage(url: backdrops[item.id] ?? item.posterURL) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Color.secondary.opacity(0.2)
+            // 全幅铺满屏幕宽度无边带（home9）：Color.clear 定框
+            // + overlay scaledToFill，海报/横版图都铺满裁切，
+            // 不再 scaledToFit 居中露两侧氛围色边带。
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: heroHeight)
+                .overlay {
+                    CachedAsyncImage(url: backdrops[item.id] ?? item.posterURL) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Color.secondary.opacity(0.2)
+                    }
                 }
-                .blur(radius: backdrops[item.id] == nil ? 26 : 0)
-                if backdrops[item.id] == nil {
-                    CachedAsyncImage(url: item.posterURL) { image in
-                        image.resizable().scaledToFit()
-                    } placeholder: { Color.clear }
-                    .padding(.bottom, 120)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
+                .clipped()
             // 下半部渐变融进氛围底色：从图面平滑过渡到整页底色，
             // 无硬边（Sen 首页同款观感）
             LinearGradient(
@@ -1162,9 +1160,10 @@ struct HomeHero: View {
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 24)
-            .padding(.bottom, 42)
+            .padding(.bottom, 76)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .frame(height: heroHeight)
         .clipped()
     }
 
@@ -3221,7 +3220,7 @@ struct SeriesDetailView: View {
                 VStack(spacing: 0) {
                     Capsule().fill(Color.secondary.opacity(0.4))
                         .frame(width: 40, height: 5)
-                        .padding(.top, 8).padding(.bottom, 14)
+                        .padding(.top, 8).padding(.bottom, 18)
                     Text("外部播放").font(.system(size: 18, weight: .semibold))
                     Text("选择播放器打开当前剧集")
                         .font(.system(size: 13)).foregroundStyle(.secondary)
