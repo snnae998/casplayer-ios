@@ -90,6 +90,9 @@ struct CASPlayerApp: App {
         // 启动清超过保留时长的过期还原文件（iOS无后台定时，打开时触发）
         Task { _ = await Cloud189.shared.runCleanupOnce() }
         ImageDiskCache.prune()
+        // 全站隐藏滚动条（首页/资源库/记录/搜索/详情/设置/列表）
+        UIScrollView.appearance().showsVerticalScrollIndicator = false
+        UIScrollView.appearance().showsHorizontalScrollIndicator = false
     }
     var body: some Scene {
         WindowGroup {
