@@ -577,7 +577,9 @@ struct CatalogView: View {
     @State private var lastPageSignature: String?
     @State private var noFreshPages = 0
     /// 首页底色跟随轮播图氛围色（Sen 式），由 HomeHero 回报
-    @State private var heroTint: Color? = nil
+    /// 唯一背景色状态（home10 方案）：轮播渐变终点与
+    /// 页面背景引用同一变量，切换同动画事务同步过渡
+    @State private var currentBackground: Color = Color(uiColor: .systemBackground)
     /// 后台全量拉取进行中（防重入）：数字按全量总数显示
     @State private var loadingAll = false
     /// 全量拉取已结束（成功或兜底）：数字必须显示，不再无限占位
@@ -619,8 +621,7 @@ struct CatalogView: View {
           }
         }
         .scrollTopBar("首页")
-        .background((heroTint ?? Color(uiColor: .systemBackground))
-            .ignoresSafeArea(edges: [.top, .leading, .trailing]))
+        .background(currentBackground.ignoresSafeArea(.all))
         // 底色与轮播遮罩终点共用同一过渡色（home10 同步过渡）
         .navigationTitle("首页")
         .navigationBarHidden(true)
@@ -686,14 +687,14 @@ struct CatalogView: View {
     @ViewBuilder
     private var homeSections: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HomeHero(items: Array(items.prefix(8)), pageTint: $heroTint)
+            HomeHero(items: Array(items.prefix(8)), currentBackground: $currentBackground)
             belowHeroSections
         }
         .padding(.bottom, 8)
     }
 
     /// 轮播以下区块：背景渐变从轮播底边起算，起始色与轮播
-    /// 底部渐变终点严格同色（同一 heroTint 实色），向下才
+    /// 底部渐变终点严格同色（同一 currentBackground 实色），向下才
     /// 慢慢融回系统底色，衔接处颜色连续无界线（home6 痕迹
     /// 根因：旧渐变从轮播顶部起算 1100pt，到轮播底边已
     /// 半透明，叠加出一条色差带）。
@@ -743,12 +744,12 @@ struct CatalogView: View {
                     if hasMore, !loading { Task { await loadNext() } }
                 }
         }
-        // 背景：底层实色 heroTint 与轮播底边同色，上层系统
+        // 背景：底层实色 currentBackground 与轮播底边同色，上层系统
         // 底色从透明渐入，顶部 90pt 保持纯氛围色再开始变淡，
         // 衔接处与轮播底部严格同色、无跳变（逐页无痕）。
         .background(
             ZStack(alignment: .top) {
-                heroTint ?? Color(uiColor: .systemBackground)
+                currentBackground
                 VStack(spacing: 0) {
                     LinearGradient(
                         stops: [
@@ -871,7 +872,8 @@ struct CatalogView: View {
 struct HomeHero: View {
     let items: [SeriesItem]
     /// 页面底色回报给首页：整页跟随轮播氛围色（Sen 式）
-    @Binding var pageTint: Color?
+    /// 唯一背景色来源：渐变终点与页面背景同一变量
+    @Binding var currentBackground: Color
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @State private var index = 0
@@ -880,12 +882,6 @@ struct HomeHero: View {
     @State private var fractional: Double = 0
     /// 手动拖动量（像素）：跟手改变相邻两层透明度
     @State private var dragX: CGFloat = 0
-    /// 切换全程唯一的过渡色（home10）：固定遮罩终点、轮播
-    /// 背景、下方区块底色（经 pageTint）三处共用同一颜色值。
-    /// 拖动时逐帧插值并同步 pageTint，松手/自动切换时与
-    /// 海报透明度在同一动画事务里过渡，交界两侧永远同色，
-    /// 不再出现上半粉色氛围、下半灰色的横边。
-    @State private var displayTint: Color? = nil
     @State private var navItem: SeriesItem?
     @State private var backdrops: [String: URL] = [:]
     @State private var overviews: [String: String] = [:]
@@ -904,7 +900,7 @@ struct HomeHero: View {
     }
 
     /// 当前实际显示的过渡色：遮罩终点与下方底色同源
-    private var activeTint: Color { displayTint ?? tintColor }
+    private var activeTint: Color { currentBackground }
 
     /// 海报层全幅尺寸：宽高各溢出安全区余量，底边对齐
     /// 轮播底边、向上向左右溢出，顶与左右贴满屏幕无缝
@@ -959,11 +955,10 @@ struct HomeHero: View {
     private func goTo(_ next: Int) {
         guard items.indices.contains(next) else { return }
         fractional = Double(next)
-        withAnimation(.easeInOut(duration: 0.55)) {
+        withAnimation(.easeInOut(duration: 0.35)) {
             index = next
             dragX = 0
-            displayTint = tint(for: items[next])
-            pageTint = tint(for: items[next])
+            currentBackground = tint(for: items[next])
         }
     }
 
@@ -1037,7 +1032,7 @@ struct HomeHero: View {
             // 固定渐变遮罩锁死海报层之上（home9 消底边）：
             // 不随页走，最后 15% 纯页面底色，高度多 2pt 向下
             // 溢出盖住交界防亚像素缝；终点色与下方区域背景
-            // 同一 heroTint，严格同色无界线。
+            // 同一 currentBackground，严格同色无界线。
             LinearGradient(
                 stops: [
                     .init(color: .black.opacity(0.28), location: 0),
@@ -1072,8 +1067,7 @@ struct HomeHero: View {
                             let c = blendedTint(from: items[index],
                                                 to: items[neighbor],
                                                 progress: f)
-                            displayTint = c
-                            pageTint = c
+                            currentBackground = c
                         }
                     }
                     .onEnded { value in
@@ -1199,25 +1193,18 @@ struct HomeHero: View {
         .onChange(of: colorScheme) { _ in
             if let item = current {
                 withAnimation(.easeInOut(duration: 0.35)) {
-                    displayTint = tint(for: item)
-                    pageTint = tint(for: item)
+                    currentBackground = tint(for: item)
                 }
             }
         }
         .onAppear {
-            displayTint = tintColor
-            pageTint = tintColor
+            if let item = current, tints[item.id] != nil {
+                currentBackground = tint(for: item)
+            }
         }
         .task(id: items.map(\.id).joined(separator: ",")) {
             await loadBackdrops()
             await loadTints()
-            // 氛围色后到：同步到当前页颜色，遮罩与底色一起变
-            if dragX == 0, let item = current {
-                withAnimation(.easeInOut(duration: 0.35)) {
-                    displayTint = tint(for: item)
-                    pageTint = tint(for: item)
-                }
-            }
         }
     }
 
@@ -1276,8 +1263,14 @@ struct HomeHero: View {
                   let img = await ImageDiskCache.image(for: url),
                   let avg = img.averageColor else { continue }
             tints[item.id] = Color(uiColor: avg)
+            // 异步取色防覆盖：只有当前海报的取色结果才
+            // 更新背景，旧海报晚到结果不得盖掉新背景
+            if item.id == current?.id, dragX == 0 {
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    currentBackground = tint(for: item)
+                }
+            }
         }
-        pageTint = interpolatedTint
     }
 
     @ViewBuilder
