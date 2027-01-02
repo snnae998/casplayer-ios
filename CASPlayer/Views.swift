@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import AVKit
 import UIKit
+import CoreImage
 
 @MainActor
 final class AppState: ObservableObject {
@@ -1579,6 +1580,105 @@ struct CategoryGridView: View {
 
 // MARK: 剧集详情与播放
 
+
+/// 海报背景组件（详情页共用）：ZStack 模糊底层 + 清晰图，
+/// 多段 LinearGradient 纵向渐隐，stops 0/0.28 透明、
+/// 0.48 背景色 25%、0.72 背景色 75%、1.0 背景实色；
+/// mask 与 scrim 互补同步，终点与页面/标题区同一 background。
+struct PosterBackgroundView: View {
+    let posterURL: URL?
+    let backdropImage: UIImage?
+    let width: CGFloat
+    let contentWidth: CGFloat
+    let imageHeight: CGFloat
+    let background: Color
+
+    private var scrim: LinearGradient {
+        LinearGradient(
+            stops: [
+                .init(color: .clear, location: 0),
+                .init(color: .clear, location: 0.28),
+                .init(color: background.opacity(0.25), location: 0.48),
+                .init(color: background.opacity(0.75), location: 0.72),
+                .init(color: background, location: 1.0)
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
+    }
+
+    private var fadeMask: LinearGradient {
+        LinearGradient(
+            stops: [
+                .init(color: .white, location: 0),
+                .init(color: .white, location: 0.28),
+                .init(color: .white.opacity(0.75), location: 0.48),
+                .init(color: .white.opacity(0.25), location: 0.72),
+                .init(color: .clear, location: 1.0)
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
+    }
+
+    var body: some View {
+        let height = imageHeight + 36
+        ZStack(alignment: .top) {
+            CachedAsyncImage(url: posterURL) { image in
+                image.resizable().scaledToFill()
+            } placeholder: { Color.secondary.opacity(0.2) }
+            .frame(width: width, height: height)
+            .blur(radius: 22)
+            .clipped()
+            .overlay(background.opacity(0.22))
+
+            Group {
+                if let backdropImage {
+                    Image(uiImage: backdropImage)
+                        .resizable().scaledToFit()
+                        .frame(width: contentWidth, alignment: .top)
+                        .transition(.opacity)
+                } else {
+                    CachedAsyncImage(url: posterURL) { image in
+                        image.resizable().scaledToFit()
+                    } placeholder: { Color.clear }
+                    .frame(width: contentWidth, alignment: .top)
+                }
+            }
+            .mask(fadeMask)
+        }
+        .frame(width: width, height: height)
+        .mask(fadeMask)
+        .overlay(scrim.frame(width: width, height: height))
+        .animation(.easeInOut(duration: 0.35), value: imageHeight)
+    }
+}
+
+extension UIImage {
+    /// Core Image CIAreaAverage 取图片底部 fraction 区域平均色。
+    /// CIImage 坐标原点左下，底部条带 y=0。
+    func bottomAverageColor(fraction: CGFloat) -> UIColor? {
+        guard let cg = cgImage else { return nil }
+        let ci = CIImage(cgImage: cg)
+        let extent = ci.extent
+        let strip = CGRect(x: extent.minX, y: extent.minY,
+                           width: extent.width,
+                           height: extent.height * fraction)
+        guard let filter = CIFilter(name: "CIAreaAverage",
+                                    parameters: [kCIInputImageKey: ci,
+                                                 kCIInputExtentKey: CIVector(cgRect: strip)]),
+              let output = filter.outputImage else { return nil }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        context.render(output,
+                       toBitmap: &pixel, rowBytes: 4,
+                       bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                       format: .RGBA8,
+                       colorSpace: CGColorSpaceCreateDeviceRGB())
+        return UIColor(red: CGFloat(pixel[0]) / 255,
+                       green: CGFloat(pixel[1]) / 255,
+                       blue: CGFloat(pixel[2]) / 255, alpha: 1)
+    }
+}
+
 struct SeriesDetailView: View {
     let item: SeriesItem
     @Environment(\.dismiss) private var dismiss
@@ -2330,31 +2430,15 @@ struct SeriesDetailView: View {
             : blended(tintColor, toward: .black, 0.42).opacity(0.78)
     }
 
-    /// 从海报提取主色：缩到 24x24 后取饱和度加权平均，避免灰蒙蒙。
+    /// 从海报底部 18% 提取平均色（Core Image CIAreaAverage）：
+    /// 背景色取自海报下沿实际色调，渐变终点与之同源融合。
+    /// 预加载拿到图即提取，与背景同动画事务更新。
     private func extractTint(from image: UIImage) {
-        guard tintRGB == nil, let cg = image.cgImage else { return }
-        let side = 24
-        var pixels = [UInt8](repeating: 0, count: side * side * 4)
-        guard let ctx = CGContext(data: &pixels, width: side, height: side,
-                                  bitsPerComponent: 8, bytesPerRow: side * 4,
-                                  space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        else { return }
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
-        var r = 0.0, g = 0.0, b = 0.0, w = 0.0
-        for i in stride(from: 0, to: pixels.count, by: 4) {
-            let pr = Double(pixels[i]) / 255, pg = Double(pixels[i + 1]) / 255
-            let pb = Double(pixels[i + 2]) / 255
-            let mx = max(pr, pg, pb), mn = min(pr, pg, pb)
-            let lum = 0.299 * pr + 0.587 * pg + 0.114 * pb
-            // 整体色调优先：鲜艳像素只轻加权，中暗部权重高，
-            // 提取的是海报氛围色而非最跳的颜色
-            let weight = (0.45 + (mx - mn) * 1.1) * (1.15 - lum * 0.5)
-            r += pr * weight; g += pg * weight; b += pb * weight; w += weight
-        }
-        guard w > 0 else { return }
+        guard let avg = image.bottomAverageColor(fraction: 0.18) else { return }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        avg.getRed(&r, green: &g, blue: &b, alpha: &a)
         withAnimation(.easeInOut(duration: 0.5)) {
-            tintRGB = (r / w, g / w, b / w)
+            tintRGB = (Double(r), Double(g), Double(b))
         }
     }
 
@@ -2371,81 +2455,17 @@ struct SeriesDetailView: View {
         return min(width * 1.02, width / aspect)
     }
 
-    /// 沉浸背景：清晰图按原比例完整显示（不裁两侧/人脸），底层模糊填充
-    /// 保证宽屏两侧与下方缓冲高度无硬边，下沿起 smoothstep 渐变淡出到页面底色。
+    /// 沉浸背景：独立 PosterBackgroundView 组件（详情/共用），
+    /// 统一背景色 detailBackground 传入，渐变终点与页面同色。
     private func immersiveBackdrop(width: CGFloat, contentWidth: CGFloat) -> some View {
-        let imageHeight = backdropImageHeight(width: contentWidth)
-        let height = imageHeight + 36
-        // 多段纵向渐隐（Sen 式）：顶部清晰，中上部轻降对比，
-        // 人物下半开始融入，中下部渐入背景色，底部完全 detailBackground。
-        // mask 与 scrim 同步分段，终点与页面/标题区底色同一颜色。
-        let fadeMask = LinearGradient(
-            stops: [
-                .init(color: .white, location: 0),
-                .init(color: .white, location: 0.34),
-                .init(color: .white.opacity(0.82), location: 0.52),
-                .init(color: .white.opacity(0.55), location: 0.70),
-                .init(color: .white.opacity(0.25), location: 0.86),
-                .init(color: .clear, location: 1.0)
-            ],
-            startPoint: .top, endPoint: .bottom
+        PosterBackgroundView(
+            posterURL: meta.posterURL ?? item.posterURL,
+            backdropImage: backdropImage,
+            width: width,
+            contentWidth: contentWidth,
+            imageHeight: backdropImageHeight(width: contentWidth),
+            background: detailBackground
         )
-        let scrim = LinearGradient(
-            stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .clear, location: 0.30),
-                .init(color: detailBackground.opacity(0.18), location: 0.52),
-                .init(color: detailBackground.opacity(0.45), location: 0.70),
-                .init(color: detailBackground.opacity(0.78), location: 0.86),
-                .init(color: detailBackground, location: 1.0)
-            ],
-            startPoint: .top, endPoint: .bottom
-        )
-
-        // 清晰图自身多段羽化：36% 前完整，人物下半参与渐隐，
-        // 到自身下沿彻底融进底层，不在底部集中一条渐变
-        let imageSelfMask = LinearGradient(
-            stops: [
-                .init(color: .white, location: 0),
-                .init(color: .white, location: 0.36),
-                .init(color: .white.opacity(0.78), location: 0.54),
-                .init(color: .white.opacity(0.45), location: 0.72),
-                .init(color: .white.opacity(0.16), location: 0.88),
-                .init(color: .clear, location: 1.0)
-            ],
-            startPoint: .top, endPoint: .bottom
-        )
-
-        return ZStack(alignment: .top) {
-            // 底层模糊背景：铺满整个 height
-            CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
-                image.resizable().scaledToFill()
-            } placeholder: { Color.secondary.opacity(0.2) }
-            .frame(width: width, height: height)
-            .blur(radius: 22)
-            .clipped()
-            .overlay(detailBackground.opacity(0.22))
-
-            // 顶层清晰图：套用 imageSelfMask，确保在图自身下沿就完全融进底层模糊图
-            Group {
-                if let backdropImage {
-                    Image(uiImage: backdropImage)
-                        .resizable().scaledToFit()
-                        .frame(width: contentWidth, alignment: .top)
-                        .transition(.opacity)
-                } else {
-                    CachedAsyncImage(url: meta.posterURL ?? item.posterURL) { image in
-                        image.resizable().scaledToFit()
-                    } placeholder: { Color.clear }
-                    .frame(width: contentWidth, alignment: .top)
-                }
-            }
-            .mask(imageSelfMask)
-        }
-        .frame(width: width, height: height)
-        .mask(fadeMask)
-        .overlay(scrim.frame(width: width, height: height))
-        .animation(.easeInOut(duration: 0.35), value: imageHeight)
     }
 
     /// 头图占位：高度与背景清晰图对齐（略收 6pt），标题随即压进
